@@ -590,8 +590,10 @@ namespace dxvk {
     AssetChanges changes;
     const bool changedSync = m_pReplacer->checkForChanges(ctx);
     const bool appliedRebuild = m_pReplacer->applyPendingRebuilds(ctx, changes);
+    bool clearedThisFrame = false;
     if (m_enqueueDelayedClear || changedSync) {
       clear(ctx, true);
+      clearedThisFrame = true;
       m_enqueueDelayedClear = false;
     } else if (appliedRebuild) {
       invalidateChangedReplacements(changes);
@@ -599,7 +601,10 @@ namespace dxvk {
 
     m_cameraManager.onFrameEnd();
     m_instanceManager.onFrameEnd();
-    m_previousFrameSceneAvailable = raytracedThisFrame && RtxOptions::enablePreviousTLAS();
+    // Session 14 (AquaMark3): a clear() above (e.g. the delayed clear after a camera cut) freed every BLAS the
+    // current TLAS points to. Next frame that TLAS becomes the previous-frame TLAS, so it must not be traced
+    // (RTXDI temporal reuse visibility rays hit freed BLAS memory: GPU page fault / device lost without DLSS-RR).
+    m_previousFrameSceneAvailable = raytracedThisFrame && !clearedThisFrame && RtxOptions::enablePreviousTLAS();
 
     if (raytracedThisFrame) {
       std::lock_guard lock { m_drawCallMeta.mutex };
