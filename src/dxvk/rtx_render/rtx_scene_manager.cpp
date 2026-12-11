@@ -940,7 +940,23 @@ namespace dxvk {
     RtLight rtLight(RtSphereLight(lightPosition, lightRadiance, lightRadius, shaping));
     rtLight.isDynamic = true;
 
-    m_lightManager.addLight(rtLight, input, RtLightAntiCullingType::MeshReplacement);
+    RtLight* addedLight = m_lightManager.addLight(rtLight, input, RtLightAntiCullingType::MeshReplacement);
+    {
+      static uint64_t sCreateCount = 0;
+      sCreateCount++;
+      if (sCreateCount <= 20 || sCreateCount % 500 == 0) {
+        const D3DCOLORVALUE diff = input.getMaterialData().getLegacyMaterial().Diffuse;
+        Logger::info(str::format("[RTX-EffectLight-Log] created#", sCreateCount, " hash=0x", std::hex, input.getMaterialData().getHash(), std::dec,
+          " pos=(", lightPosition.x, ",", lightPosition.y, ",", lightPosition.z, ")",
+          " radiance=(", lightRadiance.x, ",", lightRadiance.y, ",", lightRadiance.z, ")",
+          " matDiffuse=(", diff.r, ",", diff.g, ",", diff.b, ")",
+          " tint=", input.hasEffectLightTint ? str::format("(", input.effectLightTint.x, ",", input.effectLightTint.y, ",", input.effectLightTint.z, ",", input.effectLightTint.w, ")") : std::string("none"),
+          " radius=", lightRadius, " addLightReturnedNull=", addedLight == nullptr,
+          " bboxMin=(", geometryData.boundingBox.minPos.x, ",", geometryData.boundingBox.minPos.y, ",", geometryData.boundingBox.minPos.z, ")",
+          " bboxMax=(", geometryData.boundingBox.maxPos.x, ",", geometryData.boundingBox.maxPos.y, ",", geometryData.boundingBox.maxPos.z, ")",
+          " vertexCount=", geometryData.vertexCount, " fromBBox=", useBoundingBoxCentroid));
+      }
+    }
   }
 
   std::optional<DrawCallState> SceneManager::buildReplacementMeshDrawCallState(

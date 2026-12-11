@@ -183,6 +183,14 @@ namespace dxvk {
     color.Op = D3DBLENDOP(d3d9State.renderStates[D3DRS_BLENDOP]);
     FixupBlendState(color);
 
+    // Session 14 (AquaMark3 flares and engine trails): stage 1 multiplies the colour by the current alpha (BLENDCURRENTALPHA
+    // with a black factor) and then replaces the alpha by the fog amount, so the frame buffer blend INVSRCALPHA / ONE is fog,
+    // not opacity. Remix only evaluates stage 0; with its alpha the fade came out inverted. What is meant is SRCALPHA / ONE.
+    if (d3d9State.pixelShader == nullptr && color.Src == D3DBLEND_INVSRCALPHA && color.Dst == D3DBLEND_ONE &&
+        d3d9State.textureStages[1][DXVK_TSS_COLOROP] == D3DTOP_BLENDCURRENTALPHA) {
+      color.Src = D3DBLEND_SRCALPHA;
+    }
+
     D3D9BlendState alpha = color;
     if (d3d9State.renderStates[D3DRS_SEPARATEALPHABLENDENABLE]) {
       alpha.Src = D3DBLEND(d3d9State.renderStates[D3DRS_SRCBLENDALPHA]);

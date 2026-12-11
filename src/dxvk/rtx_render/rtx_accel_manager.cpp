@@ -1178,6 +1178,7 @@ namespace dxvk {
       XXH64_hash_t vertexHash;
       XXH64_hash_t indexHash;
       XXH64_hash_t boneHash;
+      XXH64_hash_t vertexShaderHash;
       VkTransformMatrixKHR transform;
       uint32_t primitiveCount;
       uint32_t pad;
@@ -1281,6 +1282,9 @@ namespace dxvk {
           hashData.vertexHash = geoHashes[HashComponents::VertexPosition];
           hashData.indexHash = geoHashes[HashComponents::Indices];
           hashData.boneHash = blasEntry->modifiedGeometryData.lastBoneHash;
+          // Session 14 (AquaMark3): with vertex capture the real positions come from the vertex shader and its constants. The input vertices of
+          // a sprite never change, so without this a moving sprite looked unchanged and kept the BLAS of an earlier frame (lamp flicker).
+          hashData.vertexShaderHash = geoHashes[HashComponents::VertexShader];
           hashData.transform = inst->getVkInstance().transform;
           hashData.primitiveCount = bucket->primitiveCounts[gi];
         }
@@ -1292,6 +1296,7 @@ namespace dxvk {
               &BucketGeometryContentHashData::vertexHash,
               &BucketGeometryContentHashData::indexHash,
               &BucketGeometryContentHashData::boneHash,
+              &BucketGeometryContentHashData::vertexShaderHash,
               &BucketGeometryContentHashData::transform,
               &BucketGeometryContentHashData::primitiveCount,
               &BucketGeometryContentHashData::pad>(contentHashData.data(), contentHashData.size());

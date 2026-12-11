@@ -28,6 +28,23 @@
 #include <set>
 
 namespace dxvk {
+
+  // Session 14: does the bound vertex shader match one of the comma-separated name prefixes?
+  static bool matchesShaderPrefix(const D3D9CommonShader* shader, const std::string& names) {
+    if (shader == nullptr || names.empty()) {
+      return false;
+    }
+    const std::string vsName = shader->GetName();
+    std::stringstream ss(names);
+    std::string token;
+    while (std::getline(ss, token, ',')) {
+      if (!token.empty() && vsName.compare(0, token.size(), token) == 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static const bool s_isDxvkResolutionEnvVarSet = (env::getEnvVar("DXVK_RESOLUTION_WIDTH") != "") || (env::getEnvVar("DXVK_RESOLUTION_HEIGHT") != "");
   
   // We only look at RT 0 currently.
@@ -200,8 +217,35 @@ namespace dxvk {
     geoData.positionBuffer = RasterBuffer(slice, 0, stride, VK_FORMAT_R32G32B32A32_SFLOAT);
     assert(geoData.positionBuffer.offset() % 4 == 0);
 
+    // Per-shader opt-in to VS-output texcoords (rtx.vertexCapturedTexcoordShaderNames). AquaMark3's
+    // terrain shader samples its albedo with planar world-position UVs computed into oT0, while its
+    // input TEXCOORD0 is a patch-wide 0..1 mapping; other shaders need the input UVs instead.
+    bool shaderWantsCapturedTexcoords = false;
+    if (d3d9State().vertexShader.ptr() != nullptr) {
+      static const std::vector<std::string> capturedTexcoordShaderPrefixes = []() {
+        std::vector<std::string> prefixes;
+        std::stringstream ss(vertexCapturedTexcoordShaderNames());
+        std::string token;
+        while (std::getline(ss, token, ',')) {
+          if (!token.empty()) {
+            prefixes.push_back(token);
+          }
+        }
+        return prefixes;
+      }();
+      if (!capturedTexcoordShaderPrefixes.empty()) {
+        const std::string vsName = d3d9State().vertexShader->GetCommonShader()->GetName();
+        for (const auto& prefix : capturedTexcoordShaderPrefixes) {
+          if (vsName.compare(0, prefix.size(), prefix) == 0) {
+            shaderWantsCapturedTexcoords = true;
+            break;
+          }
+        }
+      }
+    }
+
     if (BoundShaderHas(vertexShader, DxsoUsage::Texcoord, false)
-        && (useVertexCapturedTexcoords() || !geoData.texcoordBuffer.defined() || !RtxGeometryUtils::isTexcoordFormatValid(geoData.texcoordBuffer.vertexFormat()))) {
+        && (useVertexCapturedTexcoords() || shaderWantsCapturedTexcoords || !geoData.texcoordBuffer.defined() || !RtxGeometryUtils::isTexcoordFormatValid(geoData.texcoordBuffer.vertexFormat()))) {
       // By default we only capture VS output texcoords when the input vertex declaration didn't
       // already provide them.  Overriding valid input texcoords with the VS output is opt-in
       // (useVertexCapturedTexcoords), since the data a VS writes to the :TEXCOORD attribute isn't
@@ -221,7 +265,8 @@ namespace dxvk {
     }
 
     // Check if we should/can get colors
-    if (BoundShaderHas(vertexShader, DxsoUsage::Color, false) && d3d9State().pixelShader.ptr() == nullptr) {
+    if (BoundShaderHas(vertexShader, DxsoUsage::Color, false) &&
+        (d3d9State().pixelShader.ptr() == nullptr || matchesShaderPrefix(d3d9State().vertexShader->GetCommonShader(), fadeAlphaShaderNames()))) {
       const uint32_t colorOffset = offsetof(CapturedVertex, color0);
       geoData.color0Buffer = RasterBuffer(slice, colorOffset, stride, VK_FORMAT_B8G8R8A8_UNORM);
       assert(geoData.color0Buffer.offset() % 4 == 0);
@@ -232,6 +277,11 @@ namespace dxvk {
     // Upload
     auto& data = *reinterpret_cast<D3D9RtxVertexCaptureData*>(constants.mapPtr);
     data.invProj = inverse(m_activeDrawCallState.transformData.viewToProjection);
+    if (m_spritePullScale != 1.0f) {
+      // Scale view-space xyz about the eye: nearer, but unchanged on screen.
+      const float s = m_spritePullScale;
+      data.invProj = Matrix4(Vector4(s, 0.f, 0.f, 0.f), Vector4(0.f, s, 0.f, 0.f), Vector4(0.f, 0.f, s, 0.f), Vector4(0.f, 0.f, 0.f, 1.f)) * data.invProj;
+    }
     data.viewToWorld = inverseAffine(m_activeDrawCallState.transformData.worldToView);
     data.worldToObject = inverseAffine(m_activeDrawCallState.transformData.objectToWorld);
     data.normalTransform = m_activeDrawCallState.transformData.objectToWorld;
@@ -697,6 +747,36 @@ namespace dxvk {
         }
       }
     }
+    // Session 14: flare sprites (rtx.spritePullShaderNames) sit inside the hull they belong to.
+    m_spritePullScale = 1.0f;
+    if (spritePullDistance() > 0.f && m_parent->UseProgrammableVS() && commonVertexShader != nullptr && isConfiguredCameraShader) {
+      static std::unordered_map<const D3D9CommonShader*, bool> sIsPulled;
+      auto pit = sIsPulled.find(commonVertexShader);
+      if (pit == sIsPulled.end()) {
+        bool match = false;
+        const std::string vsName = commonVertexShader->GetName();
+        std::stringstream ss(spritePullShaderNames());
+        std::string token;
+        while (std::getline(ss, token, ',')) {
+          if (!token.empty() && vsName.compare(0, token.size(), token) == 0) match = true;
+        }
+        pit = sIsPulled.emplace(commonVertexShader, match).first;
+      }
+      const int32_t wvp = effectLightWvpConstantIndex();
+      if (pit->second && wvp >= 0 && wvp + 3 < 256) {
+        const float w = d3d9State().vsConsts.fConsts[wvp + 3].w; // view depth of the sprite centre
+        if (w > 1.f) {
+          m_spritePullScale = std::max(0.5f, (w - spritePullDistance()) / w);
+        }
+        static uint32_t sPullLogged = 0;
+        if (sPullLogged < 40) {
+          sPullLogged++;
+          Logger::info(str::format("[RTX-SpritePull] w=", w, " scale=", m_spritePullScale,
+            " zenable=", d3d9State().renderStates[D3DRS_ZENABLE], " zfunc=", d3d9State().renderStates[D3DRS_ZFUNC]));
+        }
+      }
+    }
+
     transformData.objectToView = transformData.worldToView * transformData.objectToWorld;
 
     // Some games pass invalid matrices which D3D9 apparently doesnt care about.
@@ -784,6 +864,32 @@ namespace dxvk {
       return { RtxGeometryStatus::Ignored, false };
     }
 
+    // rtx.ignorePixelShaderNames: drop draws by pixel shader. AquaMark3's water surface shares its
+    // caustic texture with every structure, so it can't be ignored by texture hash; it is the only
+    // draw using its ps_1_4 shader.
+    if (d3d9State().pixelShader.ptr() != nullptr) {
+      static const std::vector<std::string> ignoredPsPrefixes = []() {
+        std::vector<std::string> prefixes;
+        std::stringstream ss(ignorePixelShaderNames());
+        std::string token;
+        while (std::getline(ss, token, ',')) {
+          if (!token.empty()) {
+            prefixes.push_back(token);
+          }
+        }
+        return prefixes;
+      }();
+      if (!ignoredPsPrefixes.empty()) {
+        const std::string psName = d3d9State().pixelShader->GetCommonShader()->GetName();
+        for (const auto& prefix : ignoredPsPrefixes) {
+          if (psName.compare(0, prefix.size(), prefix) == 0) {
+            ONCE(Logger::info(str::format("[RTX-IgnorePS] ignoring draws with pixel shader ", psName)));
+            return { RtxGeometryStatus::Ignored, false };
+          }
+        }
+      }
+    }
+
     if (drawContext.PrimitiveCount == 0) {
       ONCE(Logger::info("[RTX-Compatibility-Info] Skipped invalid drawcall, primitive count was 0."));
       return { RtxGeometryStatus::Ignored, false };
@@ -805,6 +911,50 @@ namespace dxvk {
       return { RtxGeometryStatus::Ignored, false };
     }
     
+    {
+      static const std::vector<std::string> sHide = []() {
+        std::vector<std::string> v;
+        std::stringstream ss(RtxOptions::hideTestShaders());
+        std::string token;
+        while (std::getline(ss, token, ',')) {
+          if (!token.empty()) {
+            v.push_back(token);
+          }
+        }
+        return v;
+      }();
+      const uint64_t frame = GetReflexFrameId();
+      if (!sHide.empty() && m_parent->UseProgrammableVS() && d3d9State().vertexShader.ptr() != nullptr && frame >= RtxOptions::hideTestStart()) {
+        const uint64_t k = (frame - RtxOptions::hideTestStart()) / std::max(RtxOptions::hideTestLength(), 1u);
+        if (k < sHide.size()) {
+          static uint64_t sLast = ~0ull;
+          if (sLast != k) {
+            sLast = k;
+            Logger::info(str::format("[RTX-HideTest] f=", frame, " hiding ", sHide[k]));
+          }
+          const std::string vs = d3d9State().vertexShader->GetCommonShader()->GetName();
+          const bool isTerrain = vs.compare(0, 11, "VS_3daab3ef") == 0;
+          // The HUD is drawn without depth test; keep it, it carries the frame counter
+          if (!isTerrain && d3d9State().renderStates[D3DRS_ZENABLE] != D3DZB_FALSE && (sHide[k] == "ALL" || vs.compare(0, sHide[k].size(), sHide[k]) == 0)) {
+            return { RtxGeometryStatus::Ignored, false };
+          }
+        }
+      }
+    }
+
+    if (RtxOptions::skipNoEffectDraws()) {
+      const auto& rs = d3d9State().renderStates;
+      const bool noBlendEffect = rs[D3DRS_ALPHABLENDENABLE] && rs[D3DRS_SRCBLEND] == D3DBLEND_ZERO && rs[D3DRS_DESTBLEND] == D3DBLEND_ONE;
+      const bool neverPasses = (rs[D3DRS_ZENABLE] && rs[D3DRS_ZFUNC] == D3DCMP_NEVER) || (rs[D3DRS_ALPHATESTENABLE] && rs[D3DRS_ALPHAFUNC] == D3DCMP_NEVER);
+      if (noBlendEffect || neverPasses) {
+        static uint32_t sSkipped = 0;
+        if (sSkipped++ < 50) {
+          Logger::info(str::format("[RTX-NoEffect] f=", GetReflexFrameId(), " blend=", noBlendEffect, " never=", neverPasses, " prims=", drawContext.PrimitiveCount));
+        }
+        return { RtxGeometryStatus::Ignored, false };
+      }
+    }
+
     if (m_activeOcclusionQueries > 0) {
       ONCE(Logger::info(str::format("[RTX-Compatibility-Info] Trying to raytrace an occlusion query. Ignoring.")));
       return { RtxGeometryStatus::Rasterized, false };
@@ -931,6 +1081,58 @@ namespace dxvk {
       }
     }
 
+    // AquaMark3: the HUD (logo, FPS/frame counter, chapter titles) is drawn as many small,
+    // per-frame-regenerated texture tiles through a programmable "m4x4 oPos, v0, c2" vertex
+    // shader, so neither the fixed-function orthographic check above nor rtx.uiTextures can
+    // catch it. Its matrix is orthographic: the row producing clip-space w is (0, 0, 0, 1),
+    // whereas 3D draws through the same shader pattern carry a perspective row.
+    const int32_t uiWvpIdx = uiOrthoWvpConstantIndex();
+    if (uiWvpIdx >= 0 && m_parent->UseProgrammableVS() && d3d9State().vertexShader.ptr() != nullptr) {
+      static const std::vector<std::string> uiShaderPrefixes = []() {
+        std::vector<std::string> prefixes;
+        std::stringstream ss(uiVertexShaderNames());
+        std::string token;
+        while (std::getline(ss, token, ',')) {
+          if (!token.empty()) {
+            prefixes.push_back(token);
+          }
+        }
+        return prefixes;
+      }();
+      const std::string vsName = d3d9State().vertexShader->GetCommonShader()->GetName();
+      bool nameMatches = false;
+      for (const auto& prefix : uiShaderPrefixes) {
+        if (vsName.compare(0, prefix.size(), prefix) == 0) {
+          nameMatches = true;
+          break;
+        }
+      }
+      const auto& fc = d3d9State().vsConsts.fConsts;
+      constexpr int32_t kFConstCount = sizeof(fc) / sizeof(fc[0]);
+      if (nameMatches && uiWvpIdx + 3 < kFConstCount) {
+        // AquaMark3's 2D matrix has w = 10*z + 10000 (not the textbook (0,0,0,1)), so "flat" is
+        // tested as: w independent of x and y, plus depth testing off (the HUD never z-tests,
+        // 3D geometry does).
+        const auto& wRow = fc[uiWvpIdx + 3];
+        constexpr float kEps = 1e-5f;
+        const bool zTestOff = d3d9State().renderStates[D3DRS_ZENABLE] == D3DZB_FALSE;
+        const bool flatW = std::abs(wRow.x) < kEps && std::abs(wRow.y) < kEps;
+        const bool isUi = zTestOff && flatW;
+        static uint32_t sLogCount[2] = { 0, 0 };
+        static uint64_t sSeen[2] = { 0, 0 };
+        sSeen[isUi ? 1 : 0]++;
+        if (sLogCount[isUi ? 1 : 0] < 20 || (sSeen[isUi ? 1 : 0] % 20000) == 0) {
+          sLogCount[isUi ? 1 : 0]++;
+          Logger::info(str::format("[RTX-UiOrtho] vs=", vsName, " wRow=(", wRow.x, ",", wRow.y, ",", wRow.z, ",", wRow.w, ") ui=", isUi ? 1 : 0,
+                                   " zwrite=", d3d9State().renderStates[D3DRS_ZWRITEENABLE], " zenable=", d3d9State().renderStates[D3DRS_ZENABLE],
+                                   " seen=", sSeen[isUi ? 1 : 0]));
+        }
+        if (isUi) {
+          return true;
+        }
+      }
+    }
+
     // Check if UI texture bound
     return checkBoundTextureCategory(RtxOptions::uiTextures());
   }
@@ -1050,6 +1252,21 @@ namespace dxvk {
     // Fetch all the render state and send it to rtx context (textures, transforms, etc.)
     if (!processRenderState()) {
       return prepareFlagsForIgnoredDraws;
+    }
+
+    // Remix does not cull blended draws, and AquaMark3 draws solid objects with blending on (ONE / ZERO)
+    if (RtxOptions::nearCullDistance() > 0.f && m_parent->UseProgrammableVS() && geoData.cullMode != VK_CULL_MODE_NONE) {
+      const auto& rs = d3d9State().renderStates;
+      const auto& fc = d3d9State().vsConsts.fConsts; // fused WVP in c3..c6: the w column is the object origin in view space
+      const float x = fc[3].w, y = fc[4].w, z = fc[6].w;
+      if (rs[D3DRS_ALPHABLENDENABLE] && rs[D3DRS_SRCBLEND] == D3DBLEND_ONE && rs[D3DRS_DESTBLEND] == D3DBLEND_ZERO &&
+          x * x + z * z < RtxOptions::nearCullDistance() * RtxOptions::nearCullDistance() && std::abs(y) < 150.f) {
+        geoData.forceCullBit = true;
+        static uint32_t sNearCull = 0;
+        if (sNearCull++ < 400) {
+          Logger::info(str::format("[RTX-NearCull] f=", GetReflexFrameId(), " view=", x, ",", y, ",", z, " verts=", geoData.vertexCount, " cull=", rs[D3DRS_CULLMODE]));
+        }
+      }
     }
 
     // Max offseted index value within a buffer slice that geoData contains
@@ -1242,6 +1459,18 @@ namespace dxvk {
     const bool needVertexCapture = m_parent->UseProgrammableVS() && useVertexCapture();
     if (needVertexCapture) {
       prepareVertexCapture(vertexIndexOffset);
+
+      // Diagnostic for rtx.rawVertexColorShaderNames: once per material, whether the VS-output
+      // colour (oD0) is actually bound as color0 for this draw.
+      if (!m_activeDrawCallState.materialData.isVertexColorBakedLighting && RtxOptions::vertexColorIsBakedLighting()) {
+        static std::unordered_set<XXH64_hash_t> loggedRawVertexColorMaterials;
+        if (loggedRawVertexColorMaterials.insert(m_activeDrawCallState.materialData.getHash()).second) {
+          Logger::info(str::format("[RTX-RawVColor] material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec,
+                                   " vs=", d3d9State().vertexShader->GetCommonShader()->GetName(),
+                                   " color0Captured=", geoData.color0Buffer.defined() ? 1 : 0,
+                                   " ps=", m_parent->UseProgrammablePS() ? 1 : 0));
+        }
+      }
     }
 
     m_activeDrawCallState.usesVertexShader = m_parent->UseProgrammableVS();
@@ -1589,8 +1818,50 @@ namespace dxvk {
 
     // Find the ideal textures for raytracing, initialize the data to invalid (out of range) to unbind unused textures
     uint32_t firstStage = 0;
+    // rtx.pixelShaderSkipTextures: in the shader path Remix takes stages 0, 1, ... in order and
+    // ignores rtx.lightmapTextures. AquaMark3 has pixel-shader draws whose stage 0 is a projected
+    // layer and whose diffuse is at stage 1 (VS writes oT1 = v3); listing the stage-0 hash here
+    // makes the walk skip it. Kept separate from lightmapTextures so the water surface (stage 0 =
+    // the caustic, which is in lightmapTextures) is not affected.
+    static const std::unordered_set<XXH64_hash_t> psSkipTextures = []() {
+      std::unordered_set<XXH64_hash_t> hashes;
+      std::stringstream ss(pixelShaderSkipTextures());
+      std::string token;
+      while (std::getline(ss, token, ',')) {
+        if (!token.empty()) {
+          hashes.insert(XXH64_hash_t(std::strtoull(token.c_str(), nullptr, 16)));
+        }
+      }
+      return hashes;
+    }();
+    uint32_t shaderStageCursor = 0;
     for (uint32_t idx = 0, textureID = 0; idx < NumTexcoordBins && textureID < LegacyMaterialData::kMaxSupportedTextures; idx++) {
-      const uint8_t stage = FixedFunction ? texcoordIndexToStage[idx] : textureID;
+      uint8_t stage;
+      if constexpr (FixedFunction) {
+        stage = texcoordIndexToStage[idx];
+      } else {
+        if (psSkipTextures.empty() && !pixelShaderSkipLightmapTextures()) {
+          stage = uint8_t(textureID);
+        } else {
+          // Session 9: optionally also skip rtx.lightmapTextures. AquaMark3's lit-object pixel
+          // shaders (FS_d448a559, FS_3d94ff61, FS_bf9a33ea, FS_82882e53, FS_2f8e5b0a) bind the
+          // caustic at stage 0 and a lightmap at stage 1 before the real diffuse, so ~17 object
+          // types rendered with the caustic as albedo (black with white veins).
+          auto isSkipped = [&](uint32_t s) {
+            const XXH64_hash_t h = GetCommonTexture(d3d9State().textures[s])->GetSampleView(true)->image()->getHash();
+            return psSkipTextures.count(h) != 0 ||
+                   (pixelShaderSkipLightmapTextures() && lookupHash(RtxOptions::lightmapTextures(), h));
+          };
+          while (shaderStageCursor < caps::TextureStageCount && d3d9State().textures[shaderStageCursor] != nullptr &&
+                 isSkipped(shaderStageCursor)) {
+            ++shaderStageCursor;
+          }
+          if (shaderStageCursor >= caps::TextureStageCount) {
+            break;
+          }
+          stage = uint8_t(shaderStageCursor++);
+        }
+      }
       if (stage == kInvalidStage || d3d9State().textures[stage] == nullptr)
         continue;
 
@@ -1606,7 +1877,11 @@ namespace dxvk {
           return false;
         }
 
-        if (FixedFunction) {
+        // In the shader path the albedo normally comes from stage 0, so firstStage stays 0. When
+        // rtx.pixelShaderSkipTextures moved the albedo to a later stage, use that stage's texture
+        // stage state too: AquaMark3's instanced fern cards (FS_2c80ee2a, albedo at stage 1) have
+        // stage 0 = ADD(diffuse, texture), which with white vertex colour made them solid white.
+        if (FixedFunction || stage != 0) {
           firstStage = stage;
         }
       }
@@ -1638,6 +1913,39 @@ namespace dxvk {
     // Update the drawcall state with texture stage info
     setTextureStageState(d3d9State(), firstStage, useStageTextureFactorBlending, useMultipleStageTextureFactorBlending,
                          m_activeDrawCallState.materialData, m_activeDrawCallState.transformData);
+    // rtx.rawVertexColorShaderNames: AquaMark3's instanced smoke shader (VS_bd19d3ae) writes each
+    // particle's grey tint and fade into oD0 (stage 0 = MODULATE diffuse x texture). With
+    // vertexColorIsBakedLighting the material shader divides RGB by its max component and mixes it
+    // 40 % toward white, so every grey particle came out white. Use the colour as-is for these.
+    if (m_parent->UseProgrammableVS() && d3d9State().vertexShader.ptr() != nullptr) {
+      static const std::vector<std::string> rawVertexColorShaderPrefixes = []() {
+        std::vector<std::string> prefixes;
+        std::stringstream ss(rawVertexColorShaderNames());
+        std::string token;
+        while (std::getline(ss, token, ',')) {
+          if (!token.empty()) {
+            prefixes.push_back(token);
+          }
+        }
+        return prefixes;
+      }();
+      if (!rawVertexColorShaderPrefixes.empty()) {
+        const std::string vsName = d3d9State().vertexShader->GetCommonShader()->GetName();
+        // Session 14: "VS_xxxx:add" limits a shader to its additive draws (DESTBLEND = ONE).
+        const bool additive = d3d9State().renderStates[D3DRS_ALPHABLENDENABLE] != 0 && d3d9State().renderStates[D3DRS_DESTBLEND] == D3DBLEND_ONE;
+        for (const auto& entry : rawVertexColorShaderPrefixes) {
+          const size_t colon = entry.find(':');
+          if (colon != std::string::npos && !additive) {
+            continue;
+          }
+          const std::string prefix = entry.substr(0, colon);
+          if (vsName.compare(0, prefix.size(), prefix) == 0) {
+            m_activeDrawCallState.materialData.isVertexColorBakedLighting = false;
+            break;
+          }
+        }
+      }
+    }
 
     if (d3d9State().textures[firstStage]) {
       m_activeDrawCallState.setupCategoriesForTexture();
@@ -1682,6 +1990,16 @@ namespace dxvk {
     }
 
     m_texcoordIndex = d3d9State().textureStages[firstStage][DXVK_TSS_TEXCOORDINDEX];
+
+    // With a programmable vertex shader, D3DTSS_TEXCOORDINDEX is ignored by D3D9 and is simply its
+    // default (= stage number), so using it to pick the input TEXCOORD set is wrong whenever the
+    // chosen albedo is not at stage 0. AquaMark3 meshes carry TEXCOORD0/1 and every shader feeds the
+    // diffuse from TEXCOORD0 (mov oTn, v3); picking stage 1/2 made Remix read TEXCOORD1 (lightmap
+    // UVs) or, for a missing TEXCOORD2, fall back to the VS's oT0 (projected caustic coords), which
+    // rendered vehicles as flat per-face colours.
+    if (shaderTexcoordIndex() >= 0 && m_parent->UseProgrammableVS()) {
+      m_texcoordIndex = uint32_t(shaderTexcoordIndex());
+    }
 
     return true;
   }
