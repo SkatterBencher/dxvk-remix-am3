@@ -341,6 +341,9 @@ namespace dxvk {
                     args.flags = RtxOptionFlags::UserSetting);
     RTX_OPTION_ENV("rtx", RaytraceModePreset, raytraceModePreset, RaytraceModePreset::Auto, "DXVK_RAYTRACE_MODE_PRESET_TYPE", "");
     RTX_OPTION_FLAG("rtx", bool, lowMemoryGpu, false, RtxOptionFlags::NoSave | RtxOptionFlags::UserSetting, "Enables low memory mode, where we aggressively detune caches and streaming systems to accomodate the lower memory available.");
+    RTX_OPTION("rtx", float, terrainMacroStrength, 0.0f, "Session 14 (AquaMark3): strength of large-scale variation on the ground (its own texture at two larger scales), so distant terrain does not fade to one flat colour. 0 = off.");
+    RTX_OPTION("rtx", float, terrainMapExtent, 0.0f, "Session 14 (AquaMark3): size in world units of the terrain-wide colour/light map in the metallic slot of the ground material, read per pixel by world xy. Turns the per-vertex terrain tint off. 0 = off.");
+    RTX_OPTION("rtx", float, terrainMapDetailRepeats, 32.0f, "Session 14: how often the ground detail texture repeats across rtx.terrainMapExtent (after rtx.terrainDetailUvScale).");
     RTX_OPTION("rtx", uint32_t, spriteLogInterval, 0, "Session 14 (AquaMark3) diagnostic: every N frames, log all draws with at most 64 vertices (texture, shader, blend state, screen position). 0 = off.");
     RTX_OPTION("rtx", std::string, drawLogFrames, "", "Session 14 (AquaMark3) diagnostic: log every ray traced draw in these frame ranges, e.g. 1303-1313,3074-3082. Empty = off.");
     RTX_OPTION("rtx", float, nearCullDistance, 0.0f, "Session 14 (AquaMark3): solid objects (blend ONE / ZERO) whose origin is within this distance of the camera's vertical axis are back-face culled like in the game, so the camera does not see their inside when it flies through them. 0 = off.");

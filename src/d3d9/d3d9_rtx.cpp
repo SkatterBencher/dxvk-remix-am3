@@ -299,6 +299,242 @@ namespace dxvk {
     });
   }
 
+  // Session 14 (AquaMark3): fixed terrain (rtx.staticTerrainShaderName, rtx.staticTerrainHeightFile)
+  namespace {
+    struct StaticTerrainMesh {
+      bool tried = false;
+      bool ok = false;
+      float extent = 0.f;
+      DxvkBufferSlice vertices;   // position xyz, normal xyz, uv, colour B8G8R8A8
+      DxvkBufferSlice indices;
+      uint32_t vertexCount = 0;
+      uint32_t indexCount = 0;
+      bool hashed = false;
+      GeometryHashes hashes;
+      float zMin = 0.f, zMax = 0.f;   // staticTerrainBox
+      VkFrontFace frontFace = VK_FRONT_FACE_CLOCKWISE;
+    };
+    StaticTerrainMesh sStaticTerrain;
+    constexpr uint32_t kStaticTerrainStride = 36;
+
+    bool buildStaticTerrainMesh(DxvkDevice* device, const std::string& path, float uvScale, bool gameWindingUp) {
+      StaticTerrainMesh& t = sStaticTerrain;
+      std::ifstream f(path, std::ios::binary);
+      uint32_t n = 0;
+      float spacing = 0.f;
+      f.read(reinterpret_cast<char*>(&n), 4);
+      f.read(reinterpret_cast<char*>(&spacing), 4);
+      if (!f || n < 2 || n > 4097 || !(spacing > 0.f)) {
+        Logger::warn(str::format("[RTX-StaticTerrain] cannot read ", path));
+        return false;
+      }
+      std::vector<float> h(size_t(n) * n);
+      f.read(reinterpret_cast<char*>(h.data()), h.size() * sizeof(float));
+      if (!f) {
+        Logger::warn(str::format("[RTX-StaticTerrain] height file too short: ", path));
+        return false;
+      }
+      const uint32_t vertexCount = n * n;
+      const uint32_t indexCount = (n - 1) * (n - 1) * 6;
+      DxvkBufferCreateInfo info;
+      info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+      info.access = VK_ACCESS_TRANSFER_READ_BIT;
+      info.stages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+      // host-cached: Remix reads the mesh on the CPU (hash once); uncached reads were very slow
+      const VkMemoryPropertyFlags memory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+      info.size = VkDeviceSize(vertexCount) * kStaticTerrainStride;
+      Rc<DxvkBuffer> vb = device->createBuffer(info, memory, DxvkMemoryStats::Category::AppBuffer, "AM3 static terrain vertices");
+      info.size = VkDeviceSize(indexCount) * sizeof(uint32_t);
+      Rc<DxvkBuffer> ib = device->createBuffer(info, memory, DxvkMemoryStats::Category::AppBuffer, "AM3 static terrain indices");
+      uint8_t* v = reinterpret_cast<uint8_t*>(vb->mapPtr(0));
+      uint32_t* idx = reinterpret_cast<uint32_t*>(ib->mapPtr(0));
+      if (v == nullptr || idx == nullptr) {
+        Logger::warn("[RTX-StaticTerrain] buffers not host visible");
+        return false;
+      }
+      auto H = [&](int32_t x, int32_t y) {
+        x = std::clamp<int32_t>(x, 0, int32_t(n) - 1);
+        y = std::clamp<int32_t>(y, 0, int32_t(n) - 1);
+        return h[size_t(y) * n + x];
+      };
+      for (int32_t y = 0; y < int32_t(n); y++) {
+        for (int32_t x = 0; x < int32_t(n); x++) {
+          float* p = reinterpret_cast<float*>(v + (size_t(y) * n + x) * kStaticTerrainStride);
+          p[0] = float(x) * spacing;
+          p[1] = float(y) * spacing;
+          p[2] = H(x, y);
+          const float gx = (H(x + 1, y) - H(x - 1, y)) / (2.f * spacing);
+          const float gy = (H(x, y + 1) - H(x, y - 1)) / (2.f * spacing);
+          const float len = std::sqrt(gx * gx + gy * gy + 1.f);
+          p[3] = -gx / len;
+          p[4] = -gy / len;
+          p[5] = 1.f / len;
+          p[6] = p[0] * uvScale;
+          p[7] = p[1] * uvScale;
+          *reinterpret_cast<uint32_t*>(p + 8) = 0xFFFFFFFFu;
+        }
+      }
+      uint32_t k = 0;
+      for (uint32_t y = 0; y + 1 < n; y++) {
+        for (uint32_t x = 0; x + 1 < n; x++) {
+          const uint32_t a = y * n + x, b = a + 1, c = a + n, d = c + 1;
+          // (a, b, d) turns counter-clockwise seen from above; match the game's winding
+          if (gameWindingUp) {
+            idx[k++] = a; idx[k++] = b; idx[k++] = d;
+            idx[k++] = a; idx[k++] = d; idx[k++] = c;
+          } else {
+            idx[k++] = a; idx[k++] = d; idx[k++] = b;
+            idx[k++] = a; idx[k++] = c; idx[k++] = d;
+          }
+        }
+      }
+      t.vertices = DxvkBufferSlice(vb);
+      t.indices = DxvkBufferSlice(ib);
+      t.vertexCount = vertexCount;
+      t.indexCount = indexCount;
+      t.extent = float(n - 1) * spacing;
+      t.zMin = *std::min_element(h.begin(), h.end());
+      t.zMax = *std::max_element(h.begin(), h.end());
+      Logger::info(str::format("[RTX-StaticTerrain] built ", n, "x", n, " vertices, spacing ", spacing, ", extent ", t.extent, ", uv scale ", uvScale, ", game winding up ", gameWindingUp ? 1 : 0));
+      return true;
+    }
+  }
+
+  bool D3D9Rtx::filterStaticTerrain(const VertexContext vertexContext[caps::MaxStreams], int vertexIndexOffset, RasterGeometry& geoData) {
+    m_staticTerrainPending = false;
+    const std::string& name = staticTerrainShaderName();
+    if (name.empty() || !m_parent->UseProgrammableVS() || d3d9State().vertexShader.ptr() == nullptr) {
+      return false;
+    }
+    if (d3d9State().vertexShader->GetCommonShader()->GetName().compare(0, name.size(), name) != 0) {
+      return false;
+    }
+    const VertexContext& vc = vertexContext[0];
+    if (geoData.topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !geoData.indexBuffer.defined() || geoData.indexCount < 3 ||
+        vc.mappedSlice.mapPtr == nullptr || vc.stride < 12) {
+      return false;
+    }
+    const uint8_t* base = reinterpret_cast<const uint8_t*>(vc.mappedSlice.mapPtr) + vc.offset + int64_t(vc.stride) * vertexIndexOffset;
+    const uint32_t indexStride = geoData.indexBuffer.stride();
+    const uint8_t* src = reinterpret_cast<const uint8_t*>(geoData.indexBuffer.mapPtr(0));
+    if (src == nullptr || (indexStride != 2 && indexStride != 4)) {
+      return false;
+    }
+    auto index = [&](uint32_t i) -> uint32_t {
+      return indexStride == 2 ? uint32_t(reinterpret_cast<const uint16_t*>(src)[i]) : reinterpret_cast<const uint32_t*>(src)[i];
+    };
+    auto pos = [&](uint32_t v) { return reinterpret_cast<const float*>(base + size_t(vc.stride) * v); };
+    StaticTerrainMesh& t = sStaticTerrain;
+    if (!t.tried) {
+      t.tried = true;
+      // winding of the game's terrain: sign of the largest triangle's normal z
+      float best = 0.f;
+      bool up = true;
+      for (uint32_t i = 0; i + 2 < geoData.indexCount && i < 3000; i += 3) {
+        const float* p0 = pos(index(i));
+        const float* p1 = pos(index(i + 1));
+        const float* p2 = pos(index(i + 2));
+        const float cz = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+        if (std::abs(cz) > best) {
+          best = std::abs(cz);
+          up = cz > 0.f;
+        }
+      }
+      t.frontFace = geoData.frontFace;
+      t.ok = buildStaticTerrainMesh(m_parent->GetDXVKDevice().ptr(), staticTerrainHeightFile(), d3d9State().vsConsts.fConsts[19].z, up);
+    }
+    if (!t.ok) {
+      return false;
+    }
+    // Keep only the game's triangles that are not completely inside the height map
+    const float lim = t.extent;
+    auto inside = [&](uint32_t v) {
+      const float* p = pos(v);
+      return p[0] >= 0.f && p[0] <= lim && p[1] >= 0.f && p[1] <= lim;
+    };
+    DxvkBufferSlice out = m_rtStagingData.alloc(CACHE_LINE_SIZE, size_t(geoData.indexCount) * indexStride);
+    out.buffer()->acquire(DxvkAccess::Read);
+    uint8_t* dst = reinterpret_cast<uint8_t*>(out.mapPtr(0));
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i + 2 < geoData.indexCount; i += 3) {
+      const uint32_t a = index(i), b = index(i + 1), c = index(i + 2);
+      if (inside(a) && inside(b) && inside(c)) {
+        continue;
+      }
+      std::memcpy(dst + size_t(kept) * indexStride, src + size_t(i) * indexStride, size_t(3) * indexStride);
+      kept += 3;
+    }
+    if (kept == 0) {
+      std::memcpy(dst, src, size_t(3) * indexStride);   // one triangle, so the draw stays valid
+      kept = 3;
+    }
+    static uint32_t sLogged = 0;
+    if (sLogged < 20 || (GetReflexFrameId() % 1000) == 0) {
+      sLogged++;
+      Logger::info(str::format("[RTX-StaticTerrain] f=", GetReflexFrameId(), " game triangles ", geoData.indexCount / 3, " kept outside the map ", kept / 3));
+    }
+    geoData.indexBuffer = RasterBuffer(out, 0, indexStride, geoData.indexBuffer.indexType());
+    geoData.indexCount = kept;
+    m_staticTerrainPending = true;
+    return true;
+  }
+
+  void D3D9Rtx::submitStaticTerrain() {
+    if (!m_staticTerrainPending) {
+      return;
+    }
+    m_staticTerrainPending = false;
+    StaticTerrainMesh& t = sStaticTerrain;
+    RasterGeometry g;
+    g.cullMode = VK_CULL_MODE_NONE;
+    g.frontFace = t.frontFace;
+    g.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    g.indexCount = t.indexCount;
+    g.vertexCount = t.vertexCount;
+    g.indexBuffer = RasterBuffer(t.indices, 0, 4, VK_INDEX_TYPE_UINT32);
+    g.positionBuffer = RasterBuffer(t.vertices, 0, kStaticTerrainStride, VK_FORMAT_R32G32B32_SFLOAT);
+    g.normalBuffer = RasterBuffer(t.vertices, 12, kStaticTerrainStride, VK_FORMAT_R32G32B32_SFLOAT);
+    g.texcoordBuffer = RasterBuffer(t.vertices, 24, kStaticTerrainStride, VK_FORMAT_R32G32_SFLOAT);
+    g.color0Buffer = RasterBuffer(t.vertices, 32, kStaticTerrainStride, VK_FORMAT_B8G8R8A8_UNORM);
+    if (!t.hashed) {
+      // hash once; the mesh never changes, so Remix builds its acceleration structure once
+      t.hashes = computeHash(g, t.vertexCount - 1).get();
+      t.hashes[HashComponents::VertexShader] = XXH3_64bits("am3-static-terrain", 18);
+      t.hashes.precombine();
+      t.hashed = true;
+      Logger::info("[RTX-StaticTerrain] hashed");
+    }
+    g.futureGeometryHashes = m_pGeometryWorkers->Schedule([h = t.hashes]() -> GeometryHashes { return h; });
+    if (RtxOptions::needsMeshBoundingBox()) {
+      const AxisAlignedBoundingBox box { Vector3 { 0.f, 0.f, t.zMin }, Vector3 { t.extent, t.extent, t.zMax } };
+      g.futureBoundingBox = m_pGeometryWorkers->Schedule([box]() -> AxisAlignedBoundingBox { return box; });
+    }
+
+    DrawCallState s = m_activeDrawCallState;
+    s.geometryData = g;
+    s.futureSkinningData = Future<SkinningData>();
+    s.transformData.objectToWorld = Matrix4();
+    s.transformData.objectToView = s.transformData.worldToView;
+    if (terrainDetailUvScale() != 1.0f && matchesShaderPrefix(d3d9State().vertexShader->GetCommonShader(), terrainTintShaderNames())) {
+      const float k = terrainDetailUvScale();
+      s.transformData.textureTransform = Matrix4(Vector4(k, 0.f, 0.f, 0.f), Vector4(0.f, k, 0.f, 0.f), Vector4(0.f, 0.f, 1.f, 0.f), Vector4(0.f, 0.f, 0.f, 1.f));
+    }
+    DrawParameters params;
+    params.instanceCount = 1;
+    params.vertexOffset = 0;
+    params.firstIndex = 0;
+    params.indexCount = t.indexCount;
+    while (!m_drawCallStateQueue.push(std::move(s))) {
+      Sleep(0);
+    }
+    m_parent->EmitCs([params, this](DxvkContext* ctx) {
+      DrawCallState drawCallState;
+      if (m_drawCallStateQueue.pop(drawCallState)) {
+        static_cast<RtxContext*>(ctx)->commitGeometryToRT(params, drawCallState);
+      }
+    });
+  }
+
   void D3D9Rtx::processVertices(const VertexContext vertexContext[caps::MaxStreams], int vertexIndexOffset, RasterGeometry& geoData) {
     DxvkBufferSlice streamCopies[caps::MaxStreams] {};
 
@@ -391,6 +627,231 @@ namespace dxvk {
         assert(targetBuffer->offset() % 4 == 0);
       }
     }
+
+    applyTerrainTint(vertexContext, vertexIndexOffset, geoData);
+  }
+
+  // Session 11: per-vertex terrain tint (rtx.terrainTintShaderNames). AquaMark3's terrain pixel
+  // shader is lerp(detail0, detail1, map.a) * map.rgb * ...; Remix only gets the grey detail
+  // texture, so the brown/green/grey colour map is lost. Sample it on the CPU at each vertex.
+  void D3D9Rtx::applyTerrainTint(const VertexContext vertexContext[caps::MaxStreams], int vertexIndexOffset, RasterGeometry& geoData) {
+    const std::string& names = terrainTintShaderNames();
+    if (names.empty() || d3d9State().vertexShader.ptr() == nullptr || geoData.vertexCount == 0) {
+      return;
+    }
+    const D3D9CommonShader* vs = d3d9State().vertexShader->GetCommonShader();
+    static std::unordered_map<const D3D9CommonShader*, bool> sIsTerrain;
+    auto it = sIsTerrain.find(vs);
+    if (it == sIsTerrain.end()) {
+      bool match = false;
+      const std::string vsName = vs->GetName();
+      std::stringstream ss(names);
+      std::string token;
+      while (std::getline(ss, token, ',')) {
+        if (!token.empty() && vsName.compare(0, token.size(), token) == 0) match = true;
+      }
+      it = sIsTerrain.emplace(vs, match).first;
+    }
+    if (!it->second) {
+      return;
+    }
+
+    // Colour map: decode subresource 0 once per texture (16/32-bit RGB formats).
+    const int32_t stage = terrainTintTextureStage();
+    if (stage < 0 || stage >= 16 || d3d9State().textures[stage] == nullptr) return;
+    D3D9CommonTexture* tex = GetCommonTexture(d3d9State().textures[stage]);
+    if (tex == nullptr || tex->GetImage() == nullptr) return;
+    struct DecodedMap { uint32_t w = 0, h = 0; std::vector<uint8_t> rgb; };
+    static std::unordered_map<XXH64_hash_t, DecodedMap> sMaps;
+    const XXH64_hash_t texHash = tex->GetImage()->getHash();
+    auto mit = sMaps.find(texHash);
+    if (mit == sMaps.end()) {
+      DecodedMap m;
+      const auto* d = tex->Desc();
+      const bool hasBuffer = tex->GetMapMode() != D3D9_COMMON_TEXTURE_MAP_MODE_NONE && tex->GetBuffer(0) != nullptr;
+      DxvkBufferSliceHandle slice{};
+      if (hasBuffer) slice = tex->GetMappedSlice(0);
+      const uint32_t fmt = uint32_t(d->Format);
+      const uint32_t bpp = (fmt == 21 || fmt == 22) ? 4 : (fmt == 23 || fmt == 24 || fmt == 25) ? 2 : 0;
+      if (slice.mapPtr != nullptr && bpp != 0 && slice.length >= size_t(d->Width) * d->Height * bpp) {
+        m.w = d->Width; m.h = d->Height; m.rgb.resize(size_t(m.w) * m.h * 3);
+        const uint8_t* src = static_cast<const uint8_t*>(slice.mapPtr);
+        for (size_t i = 0; i < size_t(m.w) * m.h; i++) {
+          uint8_t r, g, b;
+          if (bpp == 4) { b = src[i * 4 + 0]; g = src[i * 4 + 1]; r = src[i * 4 + 2]; }
+          else {
+            const uint16_t v = uint16_t(src[i * 2] | (src[i * 2 + 1] << 8));
+            if (fmt == 23) { r = uint8_t(((v >> 11) & 31) * 255 / 31); g = uint8_t(((v >> 5) & 63) * 255 / 63); b = uint8_t((v & 31) * 255 / 31); }
+            else { r = uint8_t(((v >> 10) & 31) * 255 / 31); g = uint8_t(((v >> 5) & 31) * 255 / 31); b = uint8_t((v & 31) * 255 / 31); }
+          }
+          m.rgb[i * 3 + 0] = r; m.rgb[i * 3 + 1] = g; m.rgb[i * 3 + 2] = b;
+        }
+      }
+      Logger::info(str::format("[RTX-TerrainTint] colour map 0x", std::hex, texHash, std::dec, " fmt=", fmt, " ",
+        d->Width, "x", d->Height, " decoded=", m.w > 0 ? 1 : 0));
+      mit = sMaps.emplace(texHash, std::move(m)).first;
+    }
+    const DecodedMap& map = mit->second;
+    if (map.w == 0) return;
+
+    // Session 14: baked terrain light (pixel shader: albedo * (s5.rgb + s5.a * caustics)), same UVs as the colour map.
+    struct LightMap { uint32_t w = 0, h = 0; std::vector<uint8_t> rgba; };
+    static std::unordered_map<XXH64_hash_t, LightMap> sLightMaps;
+    const LightMap* light = nullptr;
+    const int32_t lmStage = terrainLightmapTextureStage();
+    if (lmStage >= 0 && lmStage < 16 && d3d9State().textures[lmStage] != nullptr) {
+      D3D9CommonTexture* lt = GetCommonTexture(d3d9State().textures[lmStage]);
+      if (lt != nullptr && lt->GetImage() != nullptr) {
+        const XXH64_hash_t lh = lt->GetImage()->getHash();
+        auto lit = sLightMaps.find(lh);
+        if (lit == sLightMaps.end()) {
+          LightMap m;
+          const auto* d = lt->Desc();
+          DxvkBufferSliceHandle slice{};
+          if (lt->GetMapMode() != D3D9_COMMON_TEXTURE_MAP_MODE_NONE && lt->GetBuffer(0) != nullptr) slice = lt->GetMappedSlice(0);
+          const uint32_t fmt = uint32_t(d->Format), w = d->Width, ht = d->Height;
+          const bool dxt1 = fmt == MAKEFOURCC('D','X','T','1'), dxt3 = fmt == MAKEFOURCC('D','X','T','3'), dxt5 = fmt == MAKEFOURCC('D','X','T','5');
+          const uint32_t bpp = (fmt == 21 || fmt == 22) ? 4 : (fmt >= 23 && fmt <= 26) ? 2 : 0;
+          const size_t need = bpp ? size_t(w) * ht * bpp : size_t((w + 3) / 4) * ((ht + 3) / 4) * (dxt1 ? 8 : 16);
+          if (slice.mapPtr != nullptr && (bpp || dxt1 || dxt3 || dxt5) && slice.length >= need) {
+            m.w = w; m.h = ht; m.rgba.assign(size_t(w) * ht * 4, 255);
+            const uint8_t* src = static_cast<const uint8_t*>(slice.mapPtr);
+            auto from565 = [](uint16_t v, int* o) { o[0] = ((v >> 11) & 31) * 255 / 31; o[1] = ((v >> 5) & 63) * 255 / 63; o[2] = (v & 31) * 255 / 31; };
+            if (bpp) {
+              for (size_t i = 0; i < size_t(w) * ht; i++) {
+                int o[4] = { 0, 0, 0, 255 };
+                if (bpp == 4) { o[2] = src[i * 4]; o[1] = src[i * 4 + 1]; o[0] = src[i * 4 + 2]; if (fmt == 21) o[3] = src[i * 4 + 3]; }
+                else {
+                  const uint16_t v = uint16_t(src[i * 2] | (src[i * 2 + 1] << 8));
+                  if (fmt == 23) from565(v, o);
+                  else if (fmt == 26) { o[0] = ((v >> 8) & 15) * 17; o[1] = ((v >> 4) & 15) * 17; o[2] = (v & 15) * 17; o[3] = (v >> 12) * 17; }
+                  else { o[0] = ((v >> 10) & 31) * 255 / 31; o[1] = ((v >> 5) & 31) * 255 / 31; o[2] = (v & 31) * 255 / 31; if (fmt == 25) o[3] = (v >> 15) * 255; }
+                }
+                for (int k = 0; k < 4; k++) m.rgba[i * 4 + k] = uint8_t(o[k]);
+              }
+            } else {
+              const uint32_t bs = dxt1 ? 8 : 16;
+              for (uint32_t by = 0; by < (ht + 3) / 4; by++) for (uint32_t bx = 0; bx < (w + 3) / 4; bx++) {
+                const uint8_t* b = src + (size_t(by) * ((w + 3) / 4) + bx) * bs;
+                const uint8_t* cb = dxt1 ? b : b + 8;
+                const uint16_t c0 = uint16_t(cb[0] | (cb[1] << 8)), c1 = uint16_t(cb[2] | (cb[3] << 8));
+                int pal[4][3]; from565(c0, pal[0]); from565(c1, pal[1]);
+                for (int k = 0; k < 3; k++) {
+                  if (!dxt1 || c0 > c1) { pal[2][k] = (2 * pal[0][k] + pal[1][k]) / 3; pal[3][k] = (pal[0][k] + 2 * pal[1][k]) / 3; }
+                  else { pal[2][k] = (pal[0][k] + pal[1][k]) / 2; pal[3][k] = 0; }
+                }
+                const uint32_t ci = cb[4] | (cb[5] << 8) | (cb[6] << 16) | (uint32_t(cb[7]) << 24);
+                int al[8] = { b[0], b[1] };
+                uint64_t ai = 0;
+                if (dxt5) {
+                  for (int k = 2; k < 8; k++) al[k] = al[0] > al[1] ? ((8 - k) * al[0] + (k - 1) * al[1]) / 7 : (k < 6 ? ((6 - k) * al[0] + (k - 1) * al[1]) / 5 : (k == 6 ? 0 : 255));
+                  for (int k = 0; k < 6; k++) ai |= uint64_t(b[2 + k]) << (8 * k);
+                }
+                for (uint32_t p = 0; p < 16; p++) {
+                  const uint32_t x = bx * 4 + (p & 3), y = by * 4 + (p >> 2);
+                  if (x >= w || y >= ht) continue;
+                  uint8_t* o = &m.rgba[(size_t(y) * w + x) * 4];
+                  const int* q = pal[(ci >> (2 * p)) & 3];
+                  o[0] = uint8_t(q[0]); o[1] = uint8_t(q[1]); o[2] = uint8_t(q[2]);
+                  if (dxt3) o[3] = uint8_t(((b[p >> 1] >> ((p & 1) * 4)) & 15) * 17);
+                  else if (dxt5) o[3] = uint8_t(al[(ai >> (3 * p)) & 7]);
+                }
+              }
+            }
+          }
+          Logger::info(str::format("[RTX-TerrainLight] light map 0x", std::hex, lh, " fmt=0x", fmt, std::dec, " ", w, "x", ht, " decoded=", m.w > 0 ? 1 : 0));
+          if (m.w > 0 && !terrainDumpPath().empty()) {
+            std::ofstream f(str::format(terrainDumpPath(), "-light-", std::hex, lh, ".bin"), std::ios::binary);
+            f.write(reinterpret_cast<const char*>(&m.w), 4); f.write(reinterpret_cast<const char*>(&m.h), 4);
+            f.write(reinterpret_cast<const char*>(m.rgba.data()), m.rgba.size());
+          }
+          lit = sLightMaps.emplace(lh, std::move(m)).first;
+        }
+        if (lit->second.w > 0) light = &lit->second;
+      }
+    }
+    const float lightStrength = light != nullptr ? std::clamp(terrainLightmapStrength(), 0.f, 1.f) : 0.f;
+    const float lightScale = std::max(terrainLightmapScale(), 0.f);
+
+    // Input texcoord with the requested usage index (FLOAT2).
+    const int32_t tcIndex = terrainTintTexcoordIndex();
+    for (const auto& element : d3d9State().vertexDecl->GetElements()) {
+      if (element.Usage != D3DDECLUSAGE_TEXCOORD || int32_t(element.UsageIndex) != tcIndex || element.Type != D3DDECLTYPE_FLOAT2) continue;
+      const VertexContext& ctx = vertexContext[element.Stream];
+      if (ctx.mappedSlice.mapPtr == nullptr) return;
+      const int64_t vertexOffset = int64_t(ctx.offset) + int64_t(ctx.stride) * vertexIndexOffset;
+      if (vertexOffset < 0 || ctx.mappedSlice.length < size_t(vertexOffset) + size_t(ctx.stride) * geoData.vertexCount) return;
+      const uint8_t* base = static_cast<const uint8_t*>(ctx.mappedSlice.mapPtr) + vertexOffset + element.Offset;
+
+      DxvkBufferSlice out = m_rtStagingData.alloc(CACHE_LINE_SIZE, geoData.vertexCount * 4);
+      out.buffer()->acquire(DxvkAccess::Read);
+      uint8_t* dst = static_cast<uint8_t*>(out.mapPtr(0));
+      const float scale = std::max(terrainTintScale(), 0.f);
+
+      if (!terrainDumpPath().empty()) {
+        // Diagnostic: position, normal, map UV of each distinct terrain draw (first vertex + count as key).
+        const D3DVERTEXELEMENT9 *pe = nullptr, *ne = nullptr;
+        for (const auto& e : d3d9State().vertexDecl->GetElements()) {
+          if (e.UsageIndex == 0 && e.Type == D3DDECLTYPE_FLOAT3 && e.Usage == D3DDECLUSAGE_POSITION) pe = &e;
+          if (e.UsageIndex == 0 && e.Type == D3DDECLTYPE_FLOAT3 && e.Usage == D3DDECLUSAGE_NORMAL) ne = &e;
+        }
+        if (pe != nullptr && ne != nullptr && pe->Stream == element.Stream && ne->Stream == element.Stream) {
+          const uint8_t* vb = base - element.Offset;
+          static std::unordered_set<XXH64_hash_t> sDumped;
+          const XXH64_hash_t key = XXH3_64bits(vb, size_t(ctx.stride) * std::min<uint32_t>(geoData.vertexCount, 8)) + geoData.vertexCount;
+          if (sDumped.size() < 3000 && sDumped.insert(key).second) {
+            std::ofstream f(terrainDumpPath() + "-verts.bin", std::ios::binary | (sDumped.size() == 1 ? std::ios::trunc : std::ios::app));
+            for (uint32_t v = 0; v < geoData.vertexCount; v++) {
+              const char* p = reinterpret_cast<const char*>(vb + size_t(ctx.stride) * v);
+              f.write(p + pe->Offset, 12); f.write(p + ne->Offset, 12); f.write(p + element.Offset, 8);
+            }
+          }
+        }
+      }
+      auto texel = [&](int32_t x, int32_t y, int c) {
+        x = std::clamp<int32_t>(x, 0, int32_t(map.w) - 1);
+        y = std::clamp<int32_t>(y, 0, int32_t(map.h) - 1);
+        return float(map.rgb[(size_t(y) * map.w + x) * 3 + c]);
+      };
+      double sum[3] = { 0, 0, 0 };
+      for (uint32_t v = 0; v < geoData.vertexCount; v++) {
+        float uv[2];
+        memcpy(uv, base + size_t(ctx.stride) * v, sizeof(uv));
+        const float fx = uv[0] * map.w - 0.5f, fy = uv[1] * map.h - 0.5f;
+        const int32_t x0 = int32_t(std::floor(fx)), y0 = int32_t(std::floor(fy));
+        const float tx = fx - x0, ty = fy - y0;
+        float rgb[3];
+        for (int c = 0; c < 3; c++) {
+          const float a = texel(x0, y0, c) * (1 - tx) + texel(x0 + 1, y0, c) * tx;
+          const float b = texel(x0, y0 + 1, c) * (1 - tx) + texel(x0 + 1, y0 + 1, c) * tx;
+          float lightFactor = 1.f;
+          if (lightStrength > 0.f) {
+            const float lx = uv[0] * light->w - 0.5f, ly = uv[1] * light->h - 0.5f;
+            const int32_t ix = int32_t(std::floor(lx)), iy = int32_t(std::floor(ly));
+            auto lt = [&](int32_t x, int32_t y) {
+              x = std::clamp<int32_t>(x, 0, int32_t(light->w) - 1); y = std::clamp<int32_t>(y, 0, int32_t(light->h) - 1);
+              return float(light->rgba[(size_t(y) * light->w + x) * 4 + c]) / 255.f;
+            };
+            const float u = lx - ix, w = ly - iy;
+            const float l = (lt(ix, iy) * (1 - u) + lt(ix + 1, iy) * u) * (1 - w) + (lt(ix, iy + 1) * (1 - u) + lt(ix + 1, iy + 1) * u) * w;
+            lightFactor = 1.f + (l * lightScale - 1.f) * lightStrength;
+          }
+          rgb[c] = RtxOptions::terrainMapExtent() > 0.f ? 255.f : std::clamp((a * (1 - ty) + b * ty) * scale * lightFactor, 0.f, 255.f);
+          sum[c] += rgb[c];
+        }
+        dst[v * 4 + 0] = uint8_t(rgb[2] + 0.5f); // B8G8R8A8
+        dst[v * 4 + 1] = uint8_t(rgb[1] + 0.5f);
+        dst[v * 4 + 2] = uint8_t(rgb[0] + 0.5f);
+        dst[v * 4 + 3] = 255;
+      }
+      geoData.color0Buffer = RasterBuffer(out, 0, 4, VK_FORMAT_B8G8R8A8_UNORM);
+      static uint32_t sLogged = 0;
+      if (sLogged++ < 10) {
+        Logger::info(str::format("[RTX-TerrainTint] draw verts=", geoData.vertexCount, " avgTint=(",
+          sum[0] / geoData.vertexCount, ",", sum[1] / geoData.vertexCount, ",", sum[2] / geoData.vertexCount, ")"));
+      }
+      return;
+    }
   }
 
   bool D3D9Rtx::processRenderState() {
@@ -402,6 +863,7 @@ namespace dxvk {
 
     transformData.worldToView = d3d9State().transforms[GetTransformIndex(D3DTS_VIEW)];
     transformData.viewToProjection = d3d9State().transforms[GetTransformIndex(D3DTS_PROJECTION)];
+
     // Workaround for games whose vertex shader computes a fused world-view-projection matrix
     // internally and never calls SetTransform(D3DTS_PROJECTION, ...), leaving the fixed-function
     // state (and thus the two lines above) at D3D9's identity default. See rtx.conf options
@@ -1139,6 +1601,7 @@ namespace dxvk {
 
   PrepareDrawFlags D3D9Rtx::internalPrepareDraw(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams], const DrawContext& drawContext) {
     ScopedCpuProfileZone();
+    m_staticTerrainPending = false;
 
     // RTX was injected => treat everything else as rasterized,
     // unless this draw targets a raytraced render target (e.g. render-to-texture
@@ -1274,6 +1737,7 @@ namespace dxvk {
 
     // Copy all the vertices into a staging buffer.  Assign fields of the geoData structure.
     processVertices(vertexContext, vertexIndexOffset, geoData);
+    filterStaticTerrain(vertexContext, vertexIndexOffset, geoData);
     geoData.futureGeometryHashes = computeHash(geoData, maxOffsetedIndex);
     geoData.futureBoundingBox = computeAxisAlignedBoundingBox(geoData);
     
@@ -1541,6 +2005,7 @@ namespace dxvk {
       params.vertexCount = drawInfo.vertexCount;
     }
 
+    submitStaticTerrain();
     submitActiveDrawCallState();
 
     m_parent->EmitCs([params, this](DxvkContext* ctx) {
@@ -1913,6 +2378,33 @@ namespace dxvk {
     // Update the drawcall state with texture stage info
     setTextureStageState(d3d9State(), firstStage, useStageTextureFactorBlending, useMultipleStageTextureFactorBlending,
                          m_activeDrawCallState.materialData, m_activeDrawCallState.transformData);
+
+    if (m_parent->UseProgrammableVS() && d3d9State().vertexShader.ptr() != nullptr) {
+      const D3D9CommonShader* vs = d3d9State().vertexShader->GetCommonShader();
+      if (terrainDetailUvScale() != 1.0f && matchesShaderPrefix(vs, terrainTintShaderNames())) {
+        const float s = terrainDetailUvScale();
+        // The shader computes uv = world.xy * c19.zw + c19.xy and the game re-centres c19.xy by whole tiles as the camera moves.
+        // Scaled by 0.5 that became half-tile jumps of the ground texture, so take the offset out: uv depends on the world position only.
+        const Vector4& uvConst = d3d9State().vsConsts.fConsts[19];
+        static uint32_t sUvLogged = 0;
+        static Vector4 sLastUv(0.f);
+        if (sUvLogged < 60 && (uvConst.x != sLastUv.x || uvConst.y != sLastUv.y)) {
+          sUvLogged++;
+          sLastUv = uvConst;
+          Logger::info(str::format("[RTX-TerrainUv] frame=", GetReflexFrameId(), " c19=(", uvConst.x, ",", uvConst.y, ",", uvConst.z, ",", uvConst.w, ")"));
+        }
+        m_activeDrawCallState.transformData.textureTransform = Matrix4(Vector4(s, 0.f, 0.f, 0.f), Vector4(0.f, s, 0.f, 0.f), Vector4(0.f, 0.f, 1.f, 0.f), Vector4(-s * uvConst.x, -s * uvConst.y, 0.f, 1.f));
+      }
+      if (matchesShaderPrefix(vs, fadeAlphaShaderNames())) {
+        auto& mat = m_activeDrawCallState.materialData;
+        mat.textureColorArg1Source = RtTextureArgSource::Texture;
+        mat.textureColorOperation = DxvkRtTextureOperation::SelectArg1;
+        mat.textureAlphaArg1Source = RtTextureArgSource::Texture;
+        mat.textureAlphaArg2Source = RtTextureArgSource::VertexColor0;
+        mat.textureAlphaOperation = DxvkRtTextureOperation::Modulate;
+      }
+    }
+
     // rtx.rawVertexColorShaderNames: AquaMark3's instanced smoke shader (VS_bd19d3ae) writes each
     // particle's grey tint and fade into oD0 (stage 0 = MODULATE diffuse x texture). With
     // vertexColorIsBakedLighting the material shader divides RGB by its max component and mixes it

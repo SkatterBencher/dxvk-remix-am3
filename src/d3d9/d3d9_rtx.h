@@ -54,6 +54,17 @@ namespace dxvk {
     RTX_OPTION("rtx", bool, useWorldMatricesForShaders, true, "When enabled, Remix will utilize the world matrices being passed from the game via D3D9 fixed function API, even when running with shaders.  Sometimes games pass these matrices and they are useful, however for some games they are very unreliable, and should be filtered out.  If you're seeing precision related issues with shader vertex capture, try disabling this setting.");
     RTX_OPTION("rtx", bool, enableIndexBufferMemoization, true, "CPU performance optimization, should generally be enabled.  Will reduce main thread time by caching processIndexBuffer operations and reusing when possible, this will come at the expense of some CPU RAM.");
     RTX_OPTION("rtx", int32_t, vertexShaderCameraConstantIndex, -1, "When >= 0, and the game uses a vertex shader that computes a fused world-view-projection matrix internally (never calling SetTransform(D3DTS_PROJECTION, ...)), read a 4x4 matrix starting at this vertex shader float constant register and use it as the view-to-projection transform, with world/view set to identity. This is a workaround for games whose camera cannot otherwise be detected. Game-specific -- find the correct register via DXVK_SHADER_DUMP_PATH disassembly (look for the register feeding m4x4 oPos, v0, cN).");
+    RTX_OPTION("rtx", std::string, terrainTintShaderNames, "", "Comma-separated vertex shader name prefixes of terrain draws whose pixel shader multiplies the detail albedo by a terrain-wide colour map that Remix cannot use (single-albedo materials). For these draws the colour map bound at rtx.terrainTintTextureStage is sampled on the CPU at each vertex input texcoord (rtx.terrainTintTexcoordIndex) and written as the vertex colour; list the same shaders in rtx.rawVertexColorShaderNames so it tints the albedo. AquaMark3: VS_3daab3ef.");
+    RTX_OPTION("rtx", int32_t, terrainTintTextureStage, 2, "Texture stage of the terrain colour map for rtx.terrainTintShaderNames.");
+    RTX_OPTION("rtx", int32_t, terrainTintTexcoordIndex, 0, "Input TEXCOORD usage index of the colour map UVs for rtx.terrainTintShaderNames.");
+    RTX_OPTION("rtx", float, terrainTintScale, 1.0f, "Multiplier on the sampled terrain colour map (e.g. 1 / its average brightness to keep the overall brightness).");
+    RTX_OPTION("rtx", int32_t, terrainLightmapTextureStage, -1, "Texture stage of a terrain-wide baked light map that shares the colour map's UVs (AquaMark3: 5). -1 = not read.");
+    RTX_OPTION("rtx", float, terrainLightmapStrength, 0.0f, "How much of the baked terrain light goes into the terrain tint (0 = none, 1 = full). Needs rtx.terrainLightmapTextureStage.");
+    RTX_OPTION("rtx", float, terrainLightmapScale, 1.0f, "Multiplier on the baked terrain light before it is applied to the terrain tint.");
+    RTX_OPTION("rtx", std::string, terrainDumpPath, "", "Diagnostic: path prefix for dumping the decoded terrain light map and terrain vertices (position, normal, map UV).");
+    RTX_OPTION("rtx", std::string, staticTerrainShaderName, "", "Session 14 (AquaMark3): vertex shader name prefix of the terrain draw. The game rebuilds that mesh every few frames as the camera moves (continuous LOD), so the ground shifts; inside rtx.staticTerrainHeightFile it is replaced by one fixed full-detail mesh.");
+    RTX_OPTION("rtx", std::string, staticTerrainHeightFile, "", "Session 14: height map for rtx.staticTerrainShaderName: uint32 n, float spacing, then n*n float heights (row = y, column = x), covering 0..(n-1)*spacing in x and y.");
+    RTX_OPTION("rtx", float, terrainDetailUvScale, 1.0f, "Session 14: scale on the ground detail UVs of rtx.terrainTintShaderNames draws (AquaMark3: 0.5, the visible layer repeats half as often as the one Remix picks).");
     RTX_OPTION("rtx", std::string, fadeAlphaShaderNames, "", "Session 14: vertex shader name prefixes of draws with a pixel shader whose vertex alpha fades them in over distance (AquaMark3 plants). The alpha is captured and multiplied with the texture alpha; the vertex colour is ignored.");
     RTX_OPTION("rtx", std::string, spritePullShaderNames, "", "Comma-separated vertex shader name prefixes of light-flare sprites (fused WVP at rtx.effectLightWvpConstantIndex) that the game draws on top of the object they belong to. They are moved towards the camera along the view ray (same position and size on screen) by rtx.spritePullDistance, so ray tracing does not hide them inside that object.");
     RTX_OPTION("rtx", float, spritePullDistance, 0.0f, "Distance in game units for rtx.spritePullShaderNames, at most half the distance to the camera.");
@@ -233,6 +244,7 @@ namespace dxvk {
     const bool m_enableDrawCallConversion;
     bool m_rtxInjectTriggered = false;
     bool m_forceGeometryCopy = false;
+    bool m_staticTerrainPending = false;
     DWORD m_texcoordIndex = 0;
 
     int m_activeOcclusionQueries = 0;
@@ -276,6 +288,9 @@ namespace dxvk {
 
     void prepareVertexCapture(const int vertexIndexOffset);
 
+    void applyTerrainTint(const VertexContext vertexContext[caps::MaxStreams], int vertexIndexOffset, RasterGeometry& geoData);
+    bool filterStaticTerrain(const VertexContext vertexContext[caps::MaxStreams], int vertexIndexOffset, RasterGeometry& geoData);
+    void submitStaticTerrain();
     void processVertices(const VertexContext vertexContext[caps::MaxStreams], int vertexIndexOffset, RasterGeometry& geoData);
 
     bool processRenderState();

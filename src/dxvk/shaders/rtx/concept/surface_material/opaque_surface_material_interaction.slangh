@@ -624,6 +624,11 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   const bool metallicLoaded = surfaceMaterialInteractionTextureReadHelper(opaqueSurfaceMaterial.metallicTextureIndex, opaqueSurfaceMaterial.samplerIndex, surfaceInteraction, metallicSample, materialLodBias);
   const bool emissiveColorLoaded = surfaceMaterialInteractionTextureReadHelper(opaqueSurfaceMaterial.emissiveColorTextureIndex, opaqueSurfaceMaterial.samplerIndex, surfaceInteraction, emissiveColorSample, materialLodBias);
   
+  vec3 terrainNormal = vec3(0.0f);
+  const bool isTerrainMapped = cb.terrainMapExtent > 0.0f && metallicLoaded && surface.isFullyOpaque &&
+                               !surface.isVertexColorBakedLighting && !surface.isParticle &&
+                               opaqueSurfaceMaterial.roughnessConstant > 0.75f; // ground 0.9; hulls and structures with metal masks are below
+
   // Load Emissive Color
 
   vec3 emissiveColor = opaqueSurfaceMaterial.emissiveColorConstant;
@@ -656,6 +661,47 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   if (albedoOpacityLoaded)
   {
     albedo = albedoOpacitySample.rgb;
+
+    // Session 14: large-scale ground variation (rtx.terrainMacroStrength). Fine detail averages out to one flat colour in the
+    // distance, so the same texture is read again at two much larger scales and multiplied in, relative to its mean.
+    // Terrain = opaque surfaces with raw vertex colours (rtx.rawVertexColorShaderNames).
+    if (cb.terrainMacroStrength > 0.0f && surface.isFullyOpaque && !surface.isVertexColorBakedLighting && !surface.isParticle)
+    {
+      vec3 macro = vec3(1.0f);
+      const vec2 macroScales = vec2(0.137f, 0.031f);
+      for (uint macroLayer = 0; macroLayer < 2; macroLayer++)
+      {
+        SurfaceInteraction macroInteraction = surfaceInteraction;
+        macroInteraction.textureCoordinates = surfaceInteraction.textureCoordinates * macroScales[macroLayer] + vec2(0.37f, 0.71f) * float(macroLayer + 1);
+        macroInteraction.textureGradientX = surfaceInteraction.textureGradientX * macroScales[macroLayer];
+        macroInteraction.textureGradientY = surfaceInteraction.textureGradientY * macroScales[macroLayer];
+        const vec3 macroSample = textureRead(opaqueSurfaceMaterial.albedoOpacityTextureIndex, opaqueSurfaceMaterial.samplerIndex, macroInteraction, materialLodBias).rgb;
+        macro *= macroSample / 0.545f; // mean of the seabed texture
+      }
+      albedo = saturate(albedo * lerp(vec3(1.0f), macro, cb.terrainMacroStrength));
+    }
+
+    // Session 14: terrain-wide colour * variation * baked light map (rtx.terrainMapExtent), read per pixel by world position.
+    // It sits in the metallic slot of the ground material at half value. Replaces the per-vertex tint, which changed with the
+    // terrain LOD of the game, so colour and shadows visibly drew in as the camera moved.
+    if (isTerrainMapped)
+    {
+      // Atlas: left half = colour, right half = world-space normal from the height map of the game.
+      SurfaceInteraction mapInteraction = surfaceInteraction;
+      const vec2 mapUv = surfaceInteraction.position.xy / cb.terrainMapExtent;
+      const vec2 atlasScale = vec2(0.5f, 1.0f);
+      const vec2 atlasUv = vec2(clamp(fract(mapUv.x), 0.0005f, 0.9995f), mapUv.y) * atlasScale;
+      mapInteraction.textureGradientX = surfaceInteraction.textureGradientX / cb.terrainMapDetailRepeats * atlasScale;
+      mapInteraction.textureGradientY = surfaceInteraction.textureGradientY / cb.terrainMapDetailRepeats * atlasScale;
+      mapInteraction.textureCoordinates = atlasUv;
+      albedo = saturate(albedo * 2.0f * textureRead(opaqueSurfaceMaterial.metallicTextureIndex, opaqueSurfaceMaterial.samplerIndex, mapInteraction, materialLodBias).rgb);
+      // The height tiles only cover the central map; the terrain around it keeps its mesh normals.
+      if (all(greaterThan(mapUv, vec2(0.002f))) && all(lessThan(mapUv, vec2(0.998f))))
+      {
+        mapInteraction.textureCoordinates = atlasUv + vec2(0.5f, 0.0f);
+        terrainNormal = normalize(textureRead(opaqueSurfaceMaterial.metallicTextureIndex, opaqueSurfaceMaterial.samplerIndex, mapInteraction, materialLodBias).rgb * 2.0f - 1.0f);
+      }
+    }
 
     // Note: Thin film thickness and opacity deriving their values from the alpha channel are mutually exclusive, set the appropriate
     // one based on the specified flags, and set the opposing variable to a default value (the "default" value must match how the material is decoded from the
@@ -820,6 +866,20 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     storeColorOverlayedWithTextureResolutionCheckersInDebugView(normal, opaqueSurfaceMaterial.normalTextureIndex, surfaceInteraction);
   }
 #endif
+  // Session 14: turn the shading normal from the mesh orientation to the height map orientation (rotation geometryNormal ->
+  // terrainNormal), so terrain lighting does not jump when the game swaps LOD meshes.
+  if (dot(terrainNormal, terrainNormal) > 0.5f)
+  {
+    const vec3 meshNormal = vec3(surfaceInteraction.geometryNormal);
+    const float c = dot(meshNormal, terrainNormal);
+    if (c > 0.2f)
+    {
+      const vec3 axis = cross(meshNormal, terrainNormal);
+      const vec3 n = vec3(normal);
+      normal = normalize(n + cross(axis, n) + cross(axis, cross(axis, n)) / (1.0f + c));
+    }
+  }
+
   // Load Tangent
 
   // Todo
@@ -847,7 +907,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
 
   float metallic = opaqueSurfaceMaterial.metallicConstant;
 
-  if (metallicLoaded)
+  if (metallicLoaded && !isTerrainMapped)
   {
     metallic = metallicSample.x;
   }

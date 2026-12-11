@@ -172,6 +172,22 @@ struct RaytraceArgs {
 
   uint frameIdx;
   float ambientIntensity;
+  float particleAmbient;
+  float particleLightScale;
+  float sheenIntensity;
+  float terrainMacroStrength;
+  float terrainMapExtent;
+  float terrainMapDetailRepeats;
+  float matteRoughness;
+  float lightSoftDistanceSq;
+  float fireWhiteness;
+  float ambientColorR;
+  float ambientColorG;
+  float ambientColorB;
+  float faintGlow;
+  float smokeVolume;
+  float pad_faintGlow1;
+  float pad_faintGlow2;
   uint16_t lightCount;
   uint16_t risTotalSampleCount;
   uint16_t volumeRISTotalSampleCount;
