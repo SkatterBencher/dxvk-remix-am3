@@ -127,3 +127,98 @@ namespace dxvk {
     float alpha;
   };
 
+  // Session 14 (AquaMark3), run 192: laser bolts and weapon/engine flares light the scene like fire sprites
+  // (same VS_bd19d3ae particle layout and fire-light groups), but with their own colour per texture.
+  class RtxBeamLights {
+  public:
+    RTX_OPTION("rtx.beamLights", std::string, textures, "", "Particle textures that cast coloured light: '0xHASH=r,g,b;0xHASH=r,g,b'. Takes precedence over rtx.fireTextures.");
+    RTX_OPTION("rtx.beamLights", float, drawRadiance, 30.0f, "Run 193: radiance of the light at the centre of a listed draw that is not a VS_bd19d3ae particle batch (single quads, crossed-quad bolts).");
+    RTX_OPTION("rtx.beamLights", float, intensity, 0.0f, "Light radiance per squared world unit of sprite (like rtx.fireLightIntensity). 0 = off.");
+
+    static bool lookup(uint64_t hash, Vector3& color) {
+      static std::string sParsed;
+      static std::unordered_map<uint64_t, Vector3> sMap;
+      const std::string& s = textures();
+      if (s != sParsed) {
+        sParsed = s;
+        sMap.clear();
+        size_t start = 0;
+        while (start < s.size()) {
+          size_t end = s.find(';', start);
+          if (end == std::string::npos) end = s.size();
+          const std::string item = s.substr(start, end - start);
+          const size_t eq = item.find('=');
+          if (eq != std::string::npos) {
+            const uint64_t h = std::strtoull(item.c_str(), nullptr, 16);
+            float c[3] = { 1.f, 1.f, 1.f };
+            const char* q = item.c_str() + eq + 1;
+            for (int k = 0; k < 3 && *q; k++) {
+              char* e = nullptr;
+              c[k] = std::strtof(q, &e);
+              q = (e && *e == ',') ? e + 1 : (e ? e : q);
+            }
+            sMap[h] = Vector3(c[0], c[1], c[2]);
+          }
+          start = end + 1;
+        }
+      }
+      const auto it = sMap.find(hash);
+      if (it == sMap.end()) return false;
+      color = it->second;
+      return true;
+    }
+  };
+
+  class RtxBubbles {
+  public:
+    RTX_OPTION("rtx.bubbles", bool, enable, false, "Session 14 (AquaMark3): draw the game's bubble particles as small ray-traced spheres in the composite pass (mist at their own distance).");
+    RTX_OPTION("rtx.bubbles", fast_unordered_set, textures, {}, "Textures of the game's bubble particles (VS_bd19d3ae) that are drawn as spheres instead.");
+    RTX_OPTION("rtx.bubbles", bool, hideGameBubbles, true, "Do not draw the game's bubble sprites (they also stop feeding Flow).");
+    RTX_OPTION("rtx.bubbles", float, sizeScale, 0.7f, "Radius of a particle's bubble cluster relative to the particle size (c17.z).");
+    RTX_OPTION("rtx.bubbles", int, clusterCount, 6, "Small bubbles per particle (the game's sprite shows a cluster of bubbles).");
+    RTX_OPTION("rtx.bubbles", float, subSize, 0.16f, "Radius of one small bubble relative to the cluster radius (varies 0.6-1.3x per bubble).");
+    RTX_OPTION("rtx.bubbles", float, spread, 1.0f, "How far the small bubbles spread inside the cluster (fraction of the cluster radius).");
+    RTX_OPTION("rtx.bubbles", Vector3, color, Vector3(1.0f, 1.0f, 1.0f), "Colour of the light a bubble reflects (same scale as the mist colour).");
+    RTX_OPTION("rtx.bubbles", float, rim, 2.0f, "Brightness of the bright rim at the edge of a bubble.");
+    RTX_OPTION("rtx.bubbles", float, highlight, 8.0f, "Brightness of the glint of the sun and the water surface.");
+    RTX_OPTION("rtx.bubbles", float, opacity, 0.15f, "How much a bubble dims what lies behind it (mostly at the rim).");
+
+    RTX_OPTION("rtx.bubbles", float, refraction, 0.8f, "How much of a bubble's inside shows the picture behind it bent like an air bubble in water (0 = plain transparent).");
+
+    static constexpr uint32_t kMaxBubbles = 512;
+
+    // D3D9 side
+    static void submit(uint64_t frame, const BubbleParticle& bubble) {
+      std::lock_guard<std::mutex> lock(s_mutex);
+      std::vector<BubbleParticle>& list = s_frames[frame];
+      if (list.size() < kMaxBubbles) {
+        list.push_back(bubble);
+      } else {
+        s_dropped++;
+      }
+    }
+
+    // Render thread, once per frame: take this frame's bubbles, drop older frames
+    static void takeFrame(uint64_t frame) {
+      std::lock_guard<std::mutex> lock(s_mutex);
+      s_current.clear();
+      s_lastDropped = s_dropped;
+      s_dropped = 0;
+      auto it = s_frames.find(frame);
+      if (it != s_frames.end()) {
+        s_current = it->second;
+      }
+      s_frames.erase(s_frames.begin(), s_frames.upper_bound(frame));
+    }
+
+    static const std::vector<BubbleParticle>& current() { return s_current; }
+    static uint64_t lastDropped() { return s_lastDropped; }
+
+  private:
+    static inline std::mutex s_mutex;
+    static inline std::map<uint64_t, std::vector<BubbleParticle>> s_frames;
+    static inline std::vector<BubbleParticle> s_current;
+    static inline uint64_t s_dropped = 0;
+    static inline uint64_t s_lastDropped = 0;
+  };
+}

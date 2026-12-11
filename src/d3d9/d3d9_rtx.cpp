@@ -2080,6 +2080,66 @@ namespace dxvk {
         }
       }
     }
+    // Session 14 (AquaMark3), run 194: rtx.beamLights draws that are not VS_bd19d3ae particle batches (laser bolts of
+    // VS_e8214a9e, flares of VS_5eb511a5) carry no object transform for Remix; the game bakes it into the vertex shader
+    // constants. Find the constant rows that write oPos (dp4/m4x4 in the bytecode, scanned once per shader) and put the
+    // light at the object's origin, through the fire-light groups.
+    if (isBeam && m_activeDrawCallState.fireLightSprites.empty() && RtxBeamLights::drawRadiance() > 0.f &&
+        m_parent->UseProgrammableVS() && d3d9State().vertexShader.ptr() != nullptr) {
+      const auto& fc = d3d9State().vsConsts.fConsts;
+      constexpr int32_t kConstCount = sizeof(fc) / sizeof(fc[0]);
+      const D3D9CommonShader* vs = d3d9State().vertexShader->GetCommonShader();
+      static std::unordered_map<const D3D9CommonShader*, int32_t> sPosRow;
+      auto it = sPosRow.find(vs);
+      if (it == sPosRow.end()) {
+        int32_t row = -1;
+        const auto& bc = vs->GetBytecode();
+        const uint32_t* tok = reinterpret_cast<const uint32_t*>(bc.data());
+        const size_t n = bc.size() / sizeof(uint32_t);
+        for (size_t i = 1; i < n && row < 0;) {
+          const uint32_t t = tok[i];
+          if (t == 0x0000FFFFu) break;
+          if ((t & 0x80000000u) == 0) {
+            const uint32_t op = t & 0xFFFFu;
+            if (op == 0xFFFEu) { i += 1 + ((t >> 16) & 0x7FFFu); continue; } // comment
+            if (op == 0x51u || op == 0x30u) { i += 6; continue; }               // def / defi
+            if (op == 0x2Fu) { i += 3; continue; }                              // defb
+            if ((op == 0x09u /* dp4 */ || op == 0x14u /* m4x4 */) && i + 3 < n) {
+              const uint32_t d = tok[i + 1];
+              const uint32_t dType = ((d >> 28) & 0x7u) | ((d >> 8) & 0x18u);
+              if (dType == 4u /* D3DSPR_RASTOUT */ && (d & 0x7FFu) == 0 /* oPos */) {
+                for (size_t k = 2; k <= 3; k++) {
+                  const uint32_t sp = tok[i + k];
+                  const uint32_t sType = ((sp >> 28) & 0x7u) | ((sp >> 8) & 0x18u);
+                  if (sType == 2u /* D3DSPR_CONST */ && (sp & 0x2000u) == 0) {
+                    row = int32_t(sp & 0x7FFu);
+                    break;
+                  }
+                }
+              }
+            }
+            ++i;
+            continue;
+          }
+          ++i;
+        }
+        it = sPosRow.emplace(vs, row).first;
+        Logger::info(str::format("[RTX-BeamLight] shader ", vs->GetName(), " oPos constant row=", row));
+      }
+      const int32_t r = it->second;
+      if (r >= 0 && r + 3 < kConstCount) {
+        const Vector4 clip(fc[r].w, fc[r + 1].w, fc[r + 2].w, fc[r + 3].w);
+        if (clip.w > 1.f && std::isfinite(clip.x) && std::isfinite(clip.w)) {
+          m_activeDrawCallState.fireLightSprites.push_back({ clip, beamColor * RtxBeamLights::drawRadiance() });
+          static uint32_t sBeamPlaced = 0;
+          if (sBeamPlaced < 60) {
+            sBeamPlaced++;
+            Logger::info(str::format("[RTX-BeamLight] placed material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec,
+              " clip=(", clip.x, ",", clip.y, ",", clip.z, ",", clip.w, ") ndc=(", clip.x / clip.w, ",", clip.y / clip.w, ")"));
+          }
+        }
+      }
+    }
     // Explosion flashes: unit quads of the glow-sprite shader (c2-c5 = WVP, c7 = colour and opacity), recognised by their size.
     if (RtxOptions::fireLightIntensity() > 0.f && RtxOptions::fireLightFlashSize() > 0.f && m_parent->UseProgrammableVS() &&
         d3d9State().renderStates[D3DRS_ALPHABLENDENABLE] && d3d9State().renderStates[D3DRS_DESTBLEND] == D3DBLEND_ONE) {
