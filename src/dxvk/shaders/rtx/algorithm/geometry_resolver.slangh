@@ -2077,6 +2077,19 @@ void geometryResolverVertex(
 
     geometryResolverState.radiance += materialEmissiveRadiance * geometryResolverState.attenuation;
 
+    // Session 11: unshadowed ambient (rtx.ambientIntensity), albedo * intensity on opaque surfaces.
+    if (cb.ambientIntensity > 0.0f &&
+        polymorphicSurfaceMaterialInteractionGetTypeHelper(polymorphicSurfaceMaterialInteraction) == surfaceMaterialTypeOpaque)
+    {
+      // Light scattered in the water comes mostly from above (z is up): 1 on the ground, 0.55 on walls, 0.1 underneath
+      const vec3 ambientLight = vec3(cb.ambientColorR, cb.ambientColorG, cb.ambientColorB) *
+        (cb.ambientIntensity * (0.55f + 0.45f * polymorphicSurfaceMaterialInteraction.shadingNormal.z));
+      const vec3 ambientRadiance = vec3(polymorphicSurfaceMaterialInteraction.vdata0) * ambientLight +
+        (cb.sheenIntensity > 0.0f ? evalOverheadSheen(polymorphicSurfaceMaterialInteraction, rayInteraction.viewDirection) : vec3(0.0f));
+      gbufferSurfaceRadiance += ambientRadiance;
+      geometryResolverState.radiance += ambientRadiance * geometryResolverState.attenuation;
+    }
+
     // Approximate the diffuse layer contribution
 
     // Note: Using attenuation here to factor in the "standard" attenuation from resolving beforehand. Importantly this
@@ -2657,6 +2670,19 @@ void geometryPSRResolverVertex(
     geometryPSRResolverState.radiance += materialEmissiveRadiance * geometryPSRResolverState.attenuation;
 
     gbufferSurfaceRadiance += materialEmissiveRadiance;
+
+    // Session 11: unshadowed ambient (rtx.ambientIntensity), albedo * intensity on opaque surfaces.
+    if (cb.ambientIntensity > 0.0f &&
+        polymorphicSurfaceMaterialInteractionGetTypeHelper(polymorphicSurfaceMaterialInteraction) == surfaceMaterialTypeOpaque)
+    {
+      // Light scattered in the water comes mostly from above (z is up): 1 on the ground, 0.55 on walls, 0.1 underneath
+      const vec3 ambientLight = vec3(cb.ambientColorR, cb.ambientColorG, cb.ambientColorB) *
+        (cb.ambientIntensity * (0.55f + 0.45f * polymorphicSurfaceMaterialInteraction.shadingNormal.z));
+      const vec3 ambientRadiance = vec3(polymorphicSurfaceMaterialInteraction.vdata0) * ambientLight +
+        (cb.sheenIntensity > 0.0f ? evalOverheadSheen(polymorphicSurfaceMaterialInteraction, rayInteraction.viewDirection) : vec3(0.0f));
+      geometryPSRResolverState.radiance += ambientRadiance * geometryPSRResolverState.attenuation;
+      gbufferSurfaceRadiance += ambientRadiance;
+    }
 
     // Approximate the diffuse layer contribution
 

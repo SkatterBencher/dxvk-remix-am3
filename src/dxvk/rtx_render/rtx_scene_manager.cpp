@@ -885,22 +885,314 @@ namespace dxvk {
     return input.getMaterialData().as<OpaqueMaterialData>();
   }
 
+  // Session 11: the game's own per-vertex lights (see the d3d9 side, rtx.gameLightWvpConstantIndex).
+  // Each lit draw carries up to 4 point lights; the same light reaches us through many draws per
+  // frame (with slightly different unprojected positions), so merge them per frame.
+  void SceneManager::createGameLights(const DrawCallState& input) {
+    if (input.gameLightCount == 0) {
+      return;
+    }
+    struct SeenLight { Vector3 pos; Vector3 color; };
+    static std::vector<SeenLight> sSeen;
+    static uint32_t sFrame = ~0u;
+    static uint32_t sFrameDraws = 0, sFrameRefs = 0, sFrameCreated = 0;
+    static uint64_t sDistinctLogged = 0;
+    const uint32_t frameId = m_device->getCurrentFrameId();
+    if (frameId != sFrame) {
+      if (sFrame != ~0u && (sFrame % 60) == 0) {
+        Logger::info(str::format("[RTX-GameLight-Frame] frame=", sFrame, " litDraws=", sFrameDraws, " lightRefs=", sFrameRefs,
+          " distinct=", sSeen.size(), " created=", sFrameCreated));
+      }
+      sSeen.clear();
+      sFrame = frameId;
+      sFrameDraws = sFrameRefs = sFrameCreated = 0;
+    }
+    ++sFrameDraws;
+
+    const float mergeDist = std::max(gameLightMergeDistance(), 0.f);
+    for (uint32_t k = 0; k < input.gameLightCount && k < DrawCallState::kMaxGameLights; k++) {
+      ++sFrameRefs;
+      Vector4d viewPos = getCamera().getProjectionToView() * Vector4d{ input.gameLightClipPos[k] };
+      if (std::abs(viewPos.w) > 1e-12) {
+        viewPos = viewPos * (1.0 / viewPos.w);
+      }
+      const Vector4 worldPos4 = Vector4{ getCamera().getViewToWorld(false) * viewPos };
+      const Vector3 pos(worldPos4.x, worldPos4.y, worldPos4.z);
+      const Vector4& c = input.gameLightColor[k];
+      const Vector3 color(std::max(c.x, 0.f), std::max(c.y, 0.f), std::max(c.z, 0.f));
+
+      bool merged = false;
+      for (const SeenLight& s : sSeen) {
+        if (length(s.pos - pos) <= mergeDist &&
+            std::abs(s.color.x - color.x) < 1e-3f && std::abs(s.color.y - color.y) < 1e-3f && std::abs(s.color.z - color.z) < 1e-3f) {
+          merged = true;
+          break;
+        }
+      }
+      if (merged) {
+        continue;
+      }
+      sSeen.push_back({ pos, color });
+
+      // Game attenuation: clamp(a + b*d + c*d^2, 0, 1); range = first d > 0 where it reaches 0.
+      const Vector4& att = input.gameLightAtten[k];
+      const double a = att.x, b = att.y, q = att.z;
+      double range = -1.0;
+      if (std::abs(q) > 1e-12) {
+        const double disc = b * b - 4.0 * q * a;
+        if (disc >= 0.0) {
+          const double s = std::sqrt(disc);
+          const double r1 = (-b - s) / (2.0 * q), r2 = (-b + s) / (2.0 * q);
+          const double lo = std::min(r1, r2), hi = std::max(r1, r2);
+          range = lo > 0.0 ? lo : (hi > 0.0 ? hi : -1.0);
+        }
+      } else if (b < 0.0 && a > 0.0) {
+        range = -a / b;
+      }
+      const double refDist = range > 0.0 ? range * std::clamp(gameLightReferenceFraction(), 0.01f, 1.f)
+                                         : std::max(gameLightFallbackDistance(), 1e-3f);
+      const double attAtRef = std::clamp(a + b * refDist + q * refDist * refDist, 0.0, 1.0);
+
+      const float intensity = gameLightIntensity();
+      const float lightRadius = std::max(gameLightRadius(), 1e-3f);
+      // Sphere light: irradiance at distance d is radiance * pi * r^2 / d^2. Match the game's
+      // diffuse term (pi * colour * atten, with Remix's albedo/pi BRDF) at refDist.
+      const float scale = float(attAtRef * refDist * refDist) / (lightRadius * lightRadius) * intensity;
+      const Vector3 radiance = color * scale;
+
+      bool created = false;
+      if (intensity > 0.f && attAtRef > 1e-4 && std::max({ radiance.x, radiance.y, radiance.z }) > 0.f) {
+        RtLight rtLight(RtSphereLight(pos, radiance, lightRadius, RtLightShaping{}));
+        rtLight.isDynamic = true;
+        created = m_lightManager.addLight(rtLight, RtLightAntiCullingType::Ignore) != nullptr;
+        if (created) {
+          ++sFrameCreated;
+        }
+      }
+
+      ++sDistinctLogged;
+      if (sDistinctLogged <= 400 || (sDistinctLogged % 2000) == 0) {
+        const Vector3 eye = getCamera().getPosition(false);
+        Logger::info(str::format("[RTX-GameLight] #", sDistinctLogged, " frame=", frameId,
+          " world=(", pos.x, ",", pos.y, ",", pos.z, ") eyeDist=", length(pos - eye),
+          " clip=(", input.gameLightClipPos[k].x, ",", input.gameLightClipPos[k].y, ",", input.gameLightClipPos[k].z, ",", input.gameLightClipPos[k].w, ")",
+          " col=(", c.x, ",", c.y, ",", c.z, ")",
+          " att=(", att.x, ",", att.y, ",", att.z, ") range=", range, " refDist=", refDist, " attAtRef=", attAtRef,
+          " radiance=(", radiance.x, ",", radiance.y, ",", radiance.z, ") created=", created));
+      }
+    }
+  }
+
+  // Session 11: grouped, time-smoothed effect lights. AquaMark3 spawns ~80 glow sprites per frame,
+  // many visible for only a frame or two; one Remix light per sprite made light pools flash on and
+  // off across the ground. Group sprites and ease each group's radiance over time.
+  // Session 12 (run 88/89): groups are tracked, not fixed world cells. A fast vehicle crossed a 50-unit
+  // cell about once a second, so its lamp light restarted from zero in the new cell while the old cell's
+  // light stayed behind (hull flicker, light "detached" from the vehicle). Now a sprite joins the nearest
+  // group within rtx.effectLightClusterSize of where that group was last frame, so the light follows it.
+  void SceneManager::accumulateEffectLightCluster(const Vector3& position, const Vector3& radiance) {
+    const float cellSize = std::max(effectLightClusterSize(), 1e-3f);
+    EffectLightCluster* best = nullptr;
+    float bestDist = cellSize;
+    for (auto& [id, c] : m_effectLightClusters) {
+      const Vector3 ref = c.contributions > 0 ? c.posSum / std::max(c.weightSum, 1e-12f) : c.smoothedPos;
+      if (c.contributions == 0 && !c.hasPos) {
+        continue;
+      }
+      const float d = length(position - ref);
+      if (d < bestDist) {
+        bestDist = d;
+        best = &c;
+      }
+    }
+    if (best == nullptr) {
+      best = &m_effectLightClusters[m_nextEffectLightClusterId++];
+    }
+    EffectLightCluster& cluster = *best;
+    const float weight = std::max({ radiance.x, radiance.y, radiance.z, 1e-6f });
+    cluster.posSum += position * weight;
+    cluster.weightSum += weight;
+    cluster.radianceSum += radiance;
+    ++cluster.contributions;
+  }
+
+  void SceneManager::flushEffectLightClusters() {
+    if (m_effectLightClusters.empty()) {
+      return;
+    }
+    const float dt = std::clamp(GlobalTime::get().realDeltaTime(), 0.f, 0.25f);
+    const float riseTime = effectLightClusterRiseTime();
+    const float fallTime = effectLightClusterFallTime();
+    const float lightRadius = std::max(RtxOptions::effectLightRadius(), 1e-3f);
+    auto blendFactor = [dt](float tau) { return tau > 0.f ? 1.f - std::exp(-dt / tau) : 1.f; };
+    auto maxComponent = [](const Vector3& v) { return std::max({ v.x, v.y, v.z }); };
+
+    uint32_t emitted = 0, contributing = 0, sprites = 0;
+    float maxRadiance = 0.f;
+    for (auto it = m_effectLightClusters.begin(); it != m_effectLightClusters.end();) {
+      EffectLightCluster& c = it->second;
+      Vector3 target = c.radianceSum;
+      // Session 14: cap the group, not each sprite.
+      const float maxGroup = effectLightClusterMaxRadiance();
+      if (maxGroup > 0.f && maxComponent(target) > maxGroup) {
+        target *= maxGroup / maxComponent(target);
+      }
+      const float a = blendFactor(maxComponent(target) > maxComponent(c.smoothedRadiance) ? riseTime : fallTime);
+      c.smoothedRadiance += (target - c.smoothedRadiance) * a;
+      if (c.contributions > 0) {
+        c.idleTime = 0.f;
+        ++contributing;
+        sprites += c.contributions;
+        const Vector3 centroid = c.posSum / std::max(c.weightSum, 1e-12f);
+        if (!c.hasPos) {
+          c.smoothedPos = centroid;
+          c.hasPos = true;
+        } else {
+          c.smoothedPos = centroid; // Session 12: follow the sprites exactly (smoothing made the light lag behind vehicles)
+        }
+      }
+      c.posSum = Vector3(0.f);
+      c.weightSum = 0.f;
+      c.radianceSum = Vector3(0.f);
+      const bool idle = c.contributions == 0;
+      c.contributions = 0;
+      if (idle) {
+        c.idleTime += dt;
+      }
+
+      const float m = maxComponent(c.smoothedRadiance);
+      const float minRadiance = std::max(effectLightClusterMinRadiance(), 1e-3f);
+      // Session 14: a new group starts at 0 and eases in; erasing it while still rising reset it every frame,
+      // so only groups far above the minimum ever lit up. Drop it only if its target is too weak as well.
+      if ((m < minRadiance && maxComponent(target) < minRadiance) || c.idleTime > 3.f * fallTime) {
+        it = m_effectLightClusters.erase(it);
+        continue;
+      }
+      if (m < 1e-3f) {
+        ++it;
+        continue;
+      }
+      maxRadiance = std::max(maxRadiance, m);
+      RtLight rtLight(RtSphereLight(c.smoothedPos, c.smoothedRadiance, lightRadius, RtLightShaping{}));
+      rtLight.isDynamic = true;
+      if (m_lightManager.addLight(rtLight, RtLightAntiCullingType::Ignore) != nullptr) {
+        ++emitted;
+      }
+      ++it;
+    }
+
+    static uint64_t sFlushCount = 0;
+    if ((++sFlushCount % 120) == 1) {
+      Logger::info(str::format("[RTX-EffectLight-Cluster] frame=", m_device->getCurrentFrameId(), " sprites=", sprites,
+        " contributingCells=", contributing, " activeCells=", m_effectLightClusters.size(), " emitted=", emitted,
+        " maxRadiance=", maxRadiance, " dt=", dt));
+    }
+  }
+
+  // Session 14: explosions light their surroundings. Every fire sprite adds its radiance to the nearest explosion group.
+  void SceneManager::accumulateFireLights(const DrawCallState& input) {
+    for (const auto& sprite : input.fireLightSprites) {
+      Vector4d viewPos = getCamera().getProjectionToView() * Vector4d{ sprite.clipPos };
+      if (std::abs(viewPos.w) < 1e-12) {
+        continue;
+      }
+      viewPos = viewPos * (1.0 / viewPos.w);
+      const Vector4 world{ getCamera().getViewToWorld(false) * viewPos };
+      const Vector3 position(world.x, world.y, world.z);
+      EffectLightCluster* best = nullptr;
+      float bestDist = std::max(RtxOptions::fireLightClusterSize(), 1.f);
+      for (auto& [id, c] : m_fireLightClusters) {
+        if (c.contributions == 0 && !c.hasPos) {
+          continue;
+        }
+        const float d = length(position - (c.contributions > 0 ? c.posSum / std::max(c.weightSum, 1e-12f) : c.smoothedPos));
+        if (d < bestDist) {
+          bestDist = d;
+          best = &c;
+        }
+      }
+      if (best == nullptr) {
+        best = &m_fireLightClusters[m_nextFireLightClusterId++];
+      }
+      const float weight = std::max({ sprite.radiance.x, sprite.radiance.y, sprite.radiance.z, 1e-6f });
+      best->posSum += position * weight;
+      best->weightSum += weight;
+      best->radianceSum += sprite.radiance;
+      ++best->contributions;
+    }
+  }
+
+  void SceneManager::flushFireLights() {
+    constexpr float riseTime = 0.05f, fallTime = 0.25f;
+    const float dt = std::clamp(GlobalTime::get().realDeltaTime(), 0.f, 0.25f);
+    auto maxComponent = [](const Vector3& v) { return std::max({ v.x, v.y, v.z }); };
+    static uint64_t sFlush = 0;
+    const bool log = (sFlush++ % 5) == 0;
+    for (auto it = m_fireLightClusters.begin(); it != m_fireLightClusters.end();) {
+      EffectLightCluster& c = it->second;
+      Vector3 target = c.radianceSum;
+      const float raw = maxComponent(target);
+      const float limit = RtxOptions::fireLightMaxRadiance();
+      if (limit > 0.f && raw > limit) {
+        target *= limit / raw;
+      }
+      c.smoothedRadiance += (target - c.smoothedRadiance) * (1.f - std::exp(-dt / (maxComponent(target) > maxComponent(c.smoothedRadiance) ? riseTime : fallTime)));
+      const uint32_t sprites = c.contributions;
+      if (sprites > 0) {
+        const Vector3 centroid = c.posSum / std::max(c.weightSum, 1e-12f);
+        c.smoothedPos = c.hasPos ? c.smoothedPos + (centroid - c.smoothedPos) * (1.f - std::exp(-dt / 0.1f)) : centroid;
+        c.hasPos = true;
+      }
+      c.posSum = Vector3(0.f);
+      c.weightSum = 0.f;
+      c.radianceSum = Vector3(0.f);
+      c.contributions = 0;
+      const float m = maxComponent(c.smoothedRadiance);
+      const float minRadiance = std::max(RtxOptions::fireLightMinRadiance(), 1e-3f);
+      if (m < minRadiance && maxComponent(target) < minRadiance) {
+        it = m_fireLightClusters.erase(it);
+        continue;
+      }
+      const float radius = std::max(RtxOptions::fireLightRadius(), 1.f);
+      RtLight rtLight(RtSphereLight(c.smoothedPos, c.smoothedRadiance * (100.f / (radius * radius)), radius, RtLightShaping{}, RtxOptions::fireLightVolumeScale()));
+      rtLight.isDynamic = true;
+      m_lightManager.addLight(rtLight, RtLightAntiCullingType::Ignore);
+      if (log) {
+        Logger::info(str::format("[RTX-FireLight] frame=", m_device->getCurrentFrameId(), " group=", it->first, " sprites=", sprites, " sum=", raw, " radiance=", m,
+          " pos=(", c.smoothedPos.x, ",", c.smoothedPos.y, ",", c.smoothedPos.z, ") eyeDist=", length(c.smoothedPos - getCamera().getPosition(false))));
+      }
+      ++it;
+    }
+  }
+
   void SceneManager::createEffectLight(Rc<DxvkContext> ctx, const DrawCallState& input, const RtInstance* instance) {
     const float effectLightIntensity = RtxOptions::effectLightIntensity();
-    if (effectLightIntensity <= 0.f)
+    if (effectLightIntensity <= 0.f) {
+      ONCE(Logger::info("[RTX-EffectLight-Log] createEffectLight: bail, effectLightIntensity <= 0"));
       return;
+    }
 
     const RasterGeometry& geometryData = input.getGeometryData();
 
     const GeometryBufferData bufferData(geometryData);
     
-    if (!bufferData.indexData && geometryData.indexCount > 0 || !bufferData.positionData)
+    const bool haveCpuPositions = bufferData.positionData != nullptr && (bufferData.indexData != nullptr || geometryData.indexCount == 0);
+    const bool useBoundingBoxCentroid = !haveCpuPositions && geometryData.boundingBox.isValid();
+    if (!haveCpuPositions && !useBoundingBoxCentroid && !input.hasEffectLightClipPos) {
+      ONCE(Logger::info(str::format("[RTX-EffectLight-Log] createEffectLight: bail, no CPU geometry and no bounding box (indexData=", bufferData.indexData != nullptr, " indexCount=", geometryData.indexCount, " positionData=", bufferData.positionData != nullptr, ")")));
       return;
+    }
 
     // Find centroid of point cloud.
     Vector3 centroid = Vector3();
     uint32_t counter = 0;
-    if (geometryData.indexCount > 0) {
+    if (useBoundingBoxCentroid) {
+      // Vertex capture replaces the position buffer with a GPU-only buffer; the bounding box
+      // was computed from the original CPU positions before that swap.
+      ONCE(Logger::info("[RTX-EffectLight-Log] createEffectLight: no CPU positions, using bounding-box centroid"));
+      centroid = geometryData.boundingBox.getCentroid();
+      counter = 1;
+    } else if (geometryData.indexCount > 0) {
       for (uint32_t i = 0; i < geometryData.indexCount; i++) {
         const uint16_t index = bufferData.getIndex(i);
         centroid += bufferData.getPosition(index);
@@ -914,10 +1206,21 @@ namespace dxvk {
     }
     centroid /= (float) counter;
     
-    const Vector4 renderingPos = input.getTransformData().objectToView * Vector4(centroid.x, centroid.y, centroid.z, 1.0f);
-    // Note: False used in getViewToWorld since the renderingPos of the object is defined with respect to the game's object to view
-    // matrix, not our freecam's, and as such we want to convert it back to world space using the matching matrix.
-    const Vector4 worldPos{ getCamera().getViewToWorld(false) * Vector4d{ renderingPos } };
+    Vector4 worldPos;
+    if (input.hasEffectLightClipPos) {
+      // Same unprojection the vertex-capture shader applies to the sprite's own geometry.
+      Vector4d viewPos = getCamera().getProjectionToView() * Vector4d{ input.effectLightClipPos };
+      if (std::abs(viewPos.w) > 1e-12) {
+        viewPos = viewPos * (1.0 / viewPos.w);
+      }
+      worldPos = Vector4{ getCamera().getViewToWorld(false) * viewPos };
+      ONCE(Logger::info(str::format("[RTX-EffectLight-Log] createEffectLight: using clip-space centre, first clip=(", input.effectLightClipPos.x, ",", input.effectLightClipPos.y, ",", input.effectLightClipPos.z, ",", input.effectLightClipPos.w, ") world=(", worldPos.x, ",", worldPos.y, ",", worldPos.z, ")")));
+    } else {
+      const Vector4 renderingPos = input.getTransformData().objectToView * Vector4(centroid.x, centroid.y, centroid.z, 1.0f);
+      // Note: False used in getViewToWorld since the renderingPos of the object is defined with respect to the game's object to view
+      // matrix, not our freecam's, and as such we want to convert it back to world space using the matching matrix.
+      worldPos = Vector4{ getCamera().getViewToWorld(false) * Vector4d{ renderingPos } };
+    }
 
     RtLightShaping shaping{};
 
@@ -929,13 +1232,37 @@ namespace dxvk {
       const double timeMilliseconds = static_cast<double>(GlobalTime::get().absoluteTimeMs());
       const double animationPhase = sin(timeMilliseconds * 0.006) * 0.5 + 0.5;
       lightRadiance = lerp(Vector3(1.f, 0.921f, 0.738f), Vector3(1.f, 0.521f, 0.238f), animationPhase);
+    } else if (input.hasEffectLightTint) {
+      // Sprite colour * opacity from the vertex shader constant (rtx.effectLightColorConstantIndex).
+      const Vector4& tint = input.effectLightTint;
+      const float opacity = std::clamp(tint.w, 0.f, 1.f);
+      const Vector3 spriteColor(std::clamp(tint.x, 0.f, 1.f), std::clamp(tint.y, 0.f, 1.f), std::clamp(tint.z, 0.f, 1.f));
+      lightRadiance = spriteColor * opacity * RtxOptions::effectLightColor();
+      if (std::max({ lightRadiance.x, lightRadiance.y, lightRadiance.z }) < 1e-3f) {
+        static uint64_t sSkipCount = 0;
+        if (++sSkipCount <= 10 || sSkipCount % 5000 == 0) {
+          Logger::info(str::format("[RTX-EffectLight-Log] skip#", sSkipCount, " hash=0x", std::hex, input.getMaterialData().getHash(), std::dec,
+            " tint=(", tint.x, ",", tint.y, ",", tint.z, ",", tint.w, ")"));
+        }
+        return;
+      }
     } else {
       const D3DCOLORVALUE originalColor = input.getMaterialData().getLegacyMaterial().Diffuse;
-      lightRadiance = Vector3(originalColor.r, originalColor.g, originalColor.b) * RtxOptions::effectLightColor();
+      Vector3 materialColor(originalColor.r, originalColor.g, originalColor.b);
+      if (materialColor.x <= 0.f && materialColor.y <= 0.f && materialColor.z <= 0.f) {
+        // Game never set a material; a black diffuse would make the light zero-radiance.
+        materialColor = Vector3(1.f, 1.f, 1.f);
+      }
+      lightRadiance = materialColor * RtxOptions::effectLightColor();
     }
     const float surfaceArea = 4.f * kPi * lightRadius * lightRadius;
     const float radianceFactor = 1e5f * effectLightIntensity / surfaceArea;
     lightRadiance *= radianceFactor;
+
+    if (effectLightClusterSize() > 0.f) {
+      accumulateEffectLightCluster(lightPosition, lightRadiance);
+      return;
+    }
 
     RtLight rtLight(RtSphereLight(lightPosition, lightRadiance, lightRadius, shaping));
     rtLight.isDynamic = true;
@@ -1575,7 +1902,53 @@ namespace dxvk {
     RtInstance* instance = m_instanceManager.processSceneObject(m_cameraManager, m_rayPortalManager, *pBlas, drawCallState, renderMaterialData, existingInstance);
 
     // Check if a light should be created for this Material
-    if (instance && RtxOptions::shouldConvertToLight(drawCallState.getMaterialData().getHash())) {
+    const XXH64_hash_t effectLightMatHash = drawCallState.getMaterialData().getHash();
+    const bool effectLightShouldConvert = RtxOptions::shouldConvertToLight(effectLightMatHash);
+    {
+      static std::unordered_set<XXH64_hash_t> sSeenMatHashes;
+      static uint64_t sConvertHits = 0;
+      if (sSeenMatHashes.size() < 1024 && sSeenMatHashes.insert(effectLightMatHash).second) {
+        Logger::info(str::format("[RTX-EffectLight-Log] new material hash 0x", std::hex, effectLightMatHash, std::dec,
+          " colorTex=0x", std::hex, drawCallState.getMaterialData().getColorTexture().getImageHash(), std::dec,
+          " instance=", instance != nullptr, " shouldConvert=", effectLightShouldConvert));
+      }
+      if (effectLightShouldConvert) {
+        sConvertHits++;
+        if (sConvertHits <= 20 || sConvertHits % 500 == 0) {
+          Logger::info(str::format("[RTX-EffectLight-Log] convert hit=", sConvertHits, " hash=0x", std::hex, effectLightMatHash, std::dec, " instance=", instance != nullptr));
+        }
+      }
+    }
+    createGameLights(drawCallState);
+    if (!RtxOptions::drawLogFrames().empty() && (effectLightMatHash >> 32) == 0x1F79B5DAull && instance != nullptr) {
+      static const std::pair<uint32_t, uint32_t> sRange = []() {
+        const std::string s = RtxOptions::drawLogFrames();
+        const size_t dash = s.find('-');
+        return std::make_pair(uint32_t(std::strtoul(s.c_str(), nullptr, 10)), dash == std::string::npos ? 0u : uint32_t(std::strtoul(s.c_str() + dash + 1, nullptr, 10)) + 4u);
+      }();
+      const uint32_t frame = m_device->getCurrentFrameId();
+      if (frame >= sRange.first && frame <= sRange.second) {
+        const auto& vk = instance->getVkInstance();
+        Logger::info(str::format("[RTX-LampInst] dev=", frame, " id=", instance->getId(), " blas=", std::hex, uintptr_t(pBlas), " geo=", drawCallState.getHash(RtxOptions::geometryHashGenerationRule()), std::dec,
+          " result=", uint32_t(result), " linked=", pBlas->getLinkedInstances().size(), " updated=", pBlas->frameLastUpdated, " mask=", uint32_t(vk.mask), " flags=", uint32_t(vk.flags),
+          " hidden=", instance->isHidden(), " unordered=", instance->usesUnorderedApproximations(), " a=", drawCallState.getMaterialData().blendMode.enableBlending,
+          " blendType=", uint32_t(instance->surface.alphaState.blendType), " emissive=", instance->surface.alphaState.emissiveBlend, " particle=", instance->surface.alphaState.isParticle,
+          " surf=", instance->getSurfaceIndex(), " mat=", instance->surface.surfaceMaterialIndex));
+      }
+    }
+    if (RtxOptions::spriteLogInterval() > 0 && (effectLightMatHash >> 32) == 0x1F79B5DAull) {
+      static uint32_t sCount = 0, sNull = 0, sUnordered = 0;
+      static uint32_t sFrame = 0;
+      if (sFrame != m_device->getCurrentFrameId()) {
+        Logger::info(str::format("[RTX-LampScene] devFrame=", sFrame, " instances=", sCount, " null=", sNull, " masked=", sUnordered));
+        sFrame = m_device->getCurrentFrameId();
+        sCount = sNull = sUnordered = 0;
+      }
+      if (instance == nullptr) ++sNull; else { ++sCount; if (instance->getVkInstance().mask == 0) ++sUnordered; }
+    }
+    accumulateFireLights(drawCallState);
+
+    if (instance && effectLightShouldConvert) {
       createEffectLight(ctx, drawCallState, instance);
     }
 
@@ -2204,6 +2577,10 @@ namespace dxvk {
       printAllRtInstances();
     }
   #endif
+
+    // Session 11: emit this frame's grouped effect lights before dynamic light matching/GC.
+    flushEffectLightClusters();
+    flushFireLights();
 
     // Needs to happen before garbageCollection to avoid destroying dynamic lights
     m_lightManager.dynamicLightMatching();

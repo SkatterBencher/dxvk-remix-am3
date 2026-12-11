@@ -343,6 +343,8 @@ namespace dxvk {
     RTX_OPTION_FLAG("rtx", bool, lowMemoryGpu, false, RtxOptionFlags::NoSave | RtxOptionFlags::UserSetting, "Enables low memory mode, where we aggressively detune caches and streaming systems to accomodate the lower memory available.");
     RTX_OPTION("rtx", float, smokeVolume, 0.0f, "Session 14 (AquaMark3): draw smoke particles as balls (thick middle, thin rim, lit from the sun side) instead of flat cards. 0 = off, 1 = full.");
     RTX_OPTION("rtx", float, faintGlow, 0.0f, "Session 14 (AquaMark3): share of the light that faint additive surfaces lose in weighted blended OIT to add back. 0 = off, 1 = true additive blending.");
+    RTX_OPTION("rtx", Vector3, ambientColor, Vector3(1.0f, 1.0f, 1.0f), "Session 14 (AquaMark3): colour of rtx.ambientIntensity.");
+    RTX_OPTION("rtx", float, ambientIntensity, 0.0f, "Session 11 (AquaMark3): unshadowed ambient term added at primary (and PSR) hits as albedo * ambientIntensity, like the constant hemisphere ambient the game's own vertex shaders add (c51/c53/c54). Keeps surfaces shadowed from every Remix light from going black. 0 disables.");
     RTX_OPTION("rtx", float, particleAmbient, 0.0f, "Session 14 (AquaMark3): self-colour of alpha-blended particles (smoke), added as albedo * particleAmbient. The game bakes the final colour into the sprites and does not light them.");
     RTX_OPTION("rtx", float, particleLightScale, 1.0f, "Session 14 (AquaMark3): scale on the light that alpha-blended particles receive from the scene (see rtx.particleAmbient).");
     RTX_OPTION("rtx", float, sheenIntensity, 0.0f, "Session 14 (AquaMark3): brightness of a soft overhead reflection on smooth opaque surfaces, standing in for the masked environment maps of the game. 0 = off.");
@@ -351,6 +353,12 @@ namespace dxvk {
     RTX_OPTION("rtx", float, terrainMapDetailRepeats, 32.0f, "Session 14: how often the ground detail texture repeats across rtx.terrainMapExtent (after rtx.terrainDetailUvScale).");
     RTX_OPTION("rtx", float, matteRoughness, 0.0f, "Session 14 (AquaMark3): non-metal materials with at least this roughness constant (ground 0.9, rock 0.85) get no specular reflection. 0 = off.");
     RTX_OPTION("rtx", fast_unordered_set, fireTextures, {}, "Session 14 (AquaMark3): additive fire and explosion sprites whose emission is multiplied by rtx.fireIntensityScale. The game adds dozens of them in gamma space until they saturate to white.");
+    RTX_OPTION("rtx", std::string, fireLightShaderNames, "", "Session 14 (AquaMark3): vertex shader name prefixes of the particle batches whose rtx.fireTextures sprites light the scene. Per particle: c16+2i = world position, c17+2i = packed colour (xy) and size (z), c2-c5 = view-projection.");
+    RTX_OPTION("rtx", float, fireLightIntensity, 0.0f, "Session 14 (AquaMark3): light radiance per squared world unit of fire sprite. 0 = fire casts no light.");
+    RTX_OPTION("rtx", float, fireLightMaxRadiance, 8.0f, "Session 14 (AquaMark3): upper limit (brightest channel) for the light of one explosion.");
+    RTX_OPTION("rtx", float, fireLightMinRadiance, 0.05f, "Session 14 (AquaMark3): explosions weaker than this cast no light.");
+    RTX_OPTION("rtx", float, fireLightClusterSize, 80.0f, "Session 14 (AquaMark3): fire sprites within this distance share one light.");
+    RTX_OPTION("rtx", float, fireLightRadius, 20.0f, "Session 14 (AquaMark3): radius of an explosion light. Radiances are given for radius 10 and converted, so the radius only changes softness and the glare on very close surfaces.");
     RTX_OPTION("rtx", uint32_t, spriteLogInterval, 0, "Session 14 (AquaMark3) diagnostic: every N frames, log all draws with at most 64 vertices (texture, shader, blend state, screen position). 0 = off.");
     RTX_OPTION("rtx", std::string, drawLogFrames, "", "Session 14 (AquaMark3) diagnostic: log every ray traced draw in these frame ranges, e.g. 1303-1313,3074-3082. Empty = off.");
     RTX_OPTION("rtx", float, nearCullDistance, 0.0f, "Session 14 (AquaMark3): solid objects (blend ONE / ZERO) whose origin is within this distance of the camera's vertical axis are back-face culled like in the game, so the camera does not see their inside when it flies through them. 0 = off.");
@@ -360,7 +368,15 @@ namespace dxvk {
     RTX_OPTION("rtx", bool, skipNoEffectDraws, false, "Session 14 (AquaMark3): drop draws that cannot change the picture (blend ZERO / ONE, depth or alpha test NEVER).");
     RTX_OPTION("rtx", bool, skipInvisibleSprites, false, "Session 14 (AquaMark3): drop glow sprites (rtx.spritePullShaderNames) with opacity 0. The game draws every lamp as a visible and an invisible quad with the same mesh and texture; Remix sometimes mixed them up and the glow vanished for a frame.");
     RTX_OPTION("rtx", float, fireWhiteness, 0.0f, "Session 14 (AquaMark3): how far the hottest parts of fire sprites (rtx.fireTextures) turn white, 0-1. In the game dozens of additive layers clip to white.");
+    RTX_OPTION("rtx", float, fireLightVolumeScale, 1.0f, "Session 14 (AquaMark3): how strongly explosion lights light fog and smoke.");
+    RTX_OPTION("rtx", float, lightSoftDistance, 0.0f, "Session 14 (AquaMark3): local lights fall off with 1 / (d^2 + softDistance^2) on surfaces instead of 1 / d^2, so a hull right next to a fire is not blown out. 0 = off.");
+    RTX_OPTION("rtx", float, fireLightFlashSize, 0.0f, "Session 14 (AquaMark3): glow sprites (rtx.spritePullShaderNames) at least this wide are explosion flashes and cast light like fire. Lamps are 1-2 units wide. 0 = off.");
+    RTX_OPTION("rtx", Vector3, fireLightColor, Vector3(1.0f, 0.62f, 0.3f), "Session 14 (AquaMark3): colour of the light cast by fire, multiplied by the sprite colour.");
     RTX_OPTION("rtx", float, fireIntensityScale, 1.0f, "Session 14 (AquaMark3): emission multiplier for rtx.fireTextures.");
+    RTX_OPTION("rtx", float, causticsStrength, 0.0f, "Session 12 (AquaMark3): animated underwater caustics. Distant (sun) light radiance is multiplied by a procedural caustic pattern projected along the light direction: max(0, 1 + strength * (pattern / mean - 1)), so the average brightness is unchanged and the light is redistributed into moving bright lines. 0 disables.");
+    RTX_OPTION("rtx", float, causticsScale, 10.0f, "Session 12: size of one caustic cell in world units.");
+    RTX_OPTION("rtx", float, causticsSpeed, 0.6f, "Session 12: caustic animation speed (pattern phase in radians per second).");
+    RTX_OPTION("rtx", float, causticsSharpness, 7.0f, "Session 12: caustic line sharpness (higher = thinner lines). The normalisation mean in the shader is calibrated for 7.");
     RTX_OPTION_ARGS("rtx", float, emissiveIntensity, 1.0f, "A general scale factor on all emissive intensity values globally. Generally per-material emissive intensities should be used, but this option may be useful for debugging without needing to author materials.",
                     args.minValue = 0.0f);
     RTX_OPTION_ARGS("rtx", float, fireflyFilteringLuminanceThreshold, 1000.0f, "Maximum luminance threshold for the firefly filtering to clamp to.",

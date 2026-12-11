@@ -1283,6 +1283,13 @@ namespace dxvk {
         activeLightsRT.push_back(d3d9State().lights[idx].value());
       }
 
+      {
+        static uint64_t sLightLogCounter = 0;
+        sLightLogCounter++;
+        if (sLightLogCounter <= 30) {
+          Logger::info(str::format("[RTX-LightCount-Log] call=", sLightLogCounter, " activeLights=", activeLightsRT.size()));
+        }
+      }
       m_parent->EmitCs([activeLightsRT, lightIdx](DxvkContext* ctx) {
           static_cast<RtxContext*>(ctx)->addLights(activeLightsRT.data(), activeLightsRT.size());
         });
@@ -1916,6 +1923,216 @@ namespace dxvk {
           m_activeDrawCallState.effectLightTint = Vector4(fc[colorIdx].x, fc[colorIdx].y, fc[colorIdx].z, fc[colorIdx].w);
           m_activeDrawCallState.hasEffectLightTint = true;
         }
+      }
+    }
+    // Session 14: fire sprites light the scene (rtx.fireLightIntensity). Layout from the disassembly of VS_bd19d3ae.
+    m_activeDrawCallState.fireLightSprites.clear();
+    Vector3 beamColor(0.f);
+    const bool isBeam = RtxBeamLights::intensity() > 0.f && RtxBeamLights::lookup(m_activeDrawCallState.materialData.getHash(), beamColor); // Session 14, run 192
+    if (RtxOptions::fireLightIntensity() > 0.f && m_parent->UseProgrammableVS() &&
+        (isBeam || lookupHash(RtxOptions::fireTextures(), m_activeDrawCallState.materialData.getHash()))) {
+      const std::string vsName = d3d9State().vertexShader->GetCommonShader()->GetName();
+      bool match = false;
+      std::stringstream ss(RtxOptions::fireLightShaderNames());
+      std::string token;
+      while (std::getline(ss, token, ',')) {
+        match |= !token.empty() && vsName.compare(0, token.size(), token) == 0;
+      }
+      if (isBeam) {
+        static uint32_t sBeamLogged = 0;
+        if (sBeamLogged < 80) {
+          sBeamLogged++;
+          const auto& fc0 = d3d9State().vsConsts.fConsts;
+          Logger::info(str::format("[RTX-BeamLight] material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec, " vs=", vsName, " match=", match," verts=", geoData.vertexCount, " idx=", geoData.indexCount, " c17=(", fc0[17].x, ",", fc0[17].y, ",", fc0[17].z, ",", fc0[17].w, ")"));
+        }
+      }
+      if (match) {
+        const auto& fc = d3d9State().vsConsts.fConsts;
+        const uint32_t count = std::min((geoData.indexCount > 0 ? geoData.indexCount / 6 : geoData.vertexCount / 4), 119u);
+        for (uint32_t i = 0; i < count; i++) {
+          const Vector4& p = fc[16 + 2 * i];
+          const Vector4& q = fc[17 + 2 * i];
+          const Vector3 color(std::clamp(std::floor(q.x) / 512.f, 0.f, 1.f), std::clamp(2.f * (q.x - std::floor(q.x)), 0.f, 1.f), std::clamp(std::floor(q.y) / 512.f, 0.f, 1.f));
+          const float alpha = std::clamp(2.f * (q.y - std::floor(q.y)), 0.f, 1.f);
+          const Vector3 radiance = isBeam ? beamColor * (alpha * q.z * q.z * RtxBeamLights::intensity())
+                                          : color * RtxOptions::fireLightColor() * (alpha * q.z * q.z * RtxOptions::fireLightIntensity());
+          const Vector4 world(p.x, p.y, p.z, 1.f);
+          const Vector4 clip(dot(fc[2], world), dot(fc[3], world), dot(fc[4], world), dot(fc[5], world));
+          if (radiance.x > 1e-5f && std::isfinite(radiance.x) && clip.w > 1.f) {
+            m_activeDrawCallState.fireLightSprites.push_back({ clip, radiance });
+          }
+        }
+        static uint32_t sFireLogged = 0;
+        static uint64_t sFireDraws = 0;
+        if (sFireLogged < 300 && (sFireDraws++ % 50) == 0) {
+          sFireLogged++;
+          Logger::info(str::format("[RTX-FireLight] draw count=", count, " kept=", m_activeDrawCallState.fireLightSprites.size(),
+            " c16=(", fc[16].x, ",", fc[16].y, ",", fc[16].z, ",", fc[16].w, ") c17=(", fc[17].x, ",", fc[17].y, ",", fc[17].z, ",", fc[17].w,
+            ") c18=(", fc[18].x, ",", fc[18].y, ",", fc[18].z, ",", fc[18].w, ")"));
+        }
+      }
+    }
+    // Explosion flashes: unit quads of the glow-sprite shader (c2-c5 = WVP, c7 = colour and opacity), recognised by their size.
+    if (RtxOptions::fireLightIntensity() > 0.f && RtxOptions::fireLightFlashSize() > 0.f && m_parent->UseProgrammableVS() &&
+        d3d9State().renderStates[D3DRS_ALPHABLENDENABLE] && d3d9State().renderStates[D3DRS_DESTBLEND] == D3DBLEND_ONE) {
+      const auto& fc = d3d9State().vsConsts.fConsts;
+      const float size = length(Vector3(fc[2].x, fc[2].y, fc[2].z)); // x scale of the projection is 1
+      if (size >= RtxOptions::fireLightFlashSize() && size < 1000.f && fc[5].w > 1.f && geoData.vertexCount == 4) {
+        const std::string vsName = d3d9State().vertexShader->GetCommonShader()->GetName();
+        bool match = false;
+        std::stringstream ss(spritePullShaderNames());
+        std::string token;
+        while (std::getline(ss, token, ',')) {
+          match |= !token.empty() && vsName.compare(0, token.size(), token) == 0;
+        }
+        const float alpha = std::clamp(fc[7].w, 0.f, 1.f);
+        if (match && alpha > 0.01f) {
+          const Vector3 color(std::clamp(fc[7].x, 0.f, 1.f), 0.85f * std::clamp(fc[7].y, 0.f, 1.f), 0.6f * std::clamp(fc[7].z, 0.f, 1.f));
+          m_activeDrawCallState.fireLightSprites.push_back({ Vector4(fc[2].w, fc[3].w, fc[4].w, fc[5].w), color * (0.5f * alpha * size * size * RtxOptions::fireLightIntensity()) });
+          static uint32_t sFlashLogged = 0;
+          static uint64_t sFlashDraws = 0;
+          if (sFlashLogged < 400 && (sFlashDraws++ % 10) == 0) {
+            sFlashLogged++;
+            Logger::info(str::format("[RTX-FireLight] flash material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec, " size=", size, " dist=", fc[5].w,
+              " c7=(", fc[7].x, ",", fc[7].y, ",", fc[7].z, ",", fc[7].w, ")"));
+          }
+        }
+      }
+    }
+    // Session 11: the game's own lights. AquaMark3's lit vertex shaders compute per-vertex lighting
+    // from float constants, so Remix never sees a light and every surface away from an effect-light
+    // sprite renders black. Copy the lights into the draw state; SceneManager::createGameLights
+    // unprojects, merges and (optionally) creates them.
+    m_activeDrawCallState.gameLightCount = 0;
+    m_activeDrawCallState.hasGameHemisphere = false;
+    {
+      const int32_t wvpIdx = gameLightWvpConstantIndex();
+      const int32_t firstIdx = gameLightFirstConstantIndex();
+      if (wvpIdx >= 0 && firstIdx >= 5 && m_parent->UseProgrammableVS() && d3d9State().vertexShader.ptr() != nullptr) {
+        const auto& fc = d3d9State().vsConsts.fConsts;
+        constexpr int32_t kFConstCount = sizeof(fc) / sizeof(fc[0]);
+        const D3D9CommonShader* vs = d3d9State().vertexShader->GetCommonShader();
+
+        // Which float constants does this shader read? Scanned once per shader from its bytecode
+        // (vs_1_x has no instruction lengths, so walk the tokens: parameter tokens have bit 31 set;
+        // skip comments and def/defi/defb literal data).
+        struct GameLightShaderInfo { uint32_t numLights = 0; bool hemisphere = false; };
+        static std::unordered_map<const D3D9CommonShader*, GameLightShaderInfo> sShaderInfo;
+        auto infoIt = sShaderInfo.find(vs);
+        if (infoIt == sShaderInfo.end()) {
+          std::vector<bool> used(kFConstCount, false);
+          const auto& bc = vs->GetBytecode();
+          const uint32_t* tok = reinterpret_cast<const uint32_t*>(bc.data());
+          const size_t n = bc.size() / sizeof(uint32_t);
+          for (size_t i = 1; i < n;) {
+            const uint32_t t = tok[i];
+            if (t == 0x0000FFFFu) break;
+            if ((t & 0x80000000u) == 0) {
+              const uint32_t op = t & 0xFFFFu;
+              if (op == 0xFFFEu) { i += 1 + ((t >> 16) & 0x7FFFu); continue; } // comment
+              if (op == 0x51u || op == 0x30u) { i += 6; continue; }               // def / defi
+              if (op == 0x2Fu) { i += 3; continue; }                              // defb
+              ++i;
+              continue;
+            }
+            const uint32_t regType = ((t >> 28) & 0x7u) | ((t >> 8) & 0x18u);
+            const uint32_t regNum = t & 0x7FFu;
+            if (regType == 2u /* D3DSPR_CONST */ && (t & 0x2000u) == 0 && regNum < (uint32_t) kFConstCount) {
+              used[regNum] = true;
+            }
+            ++i;
+          }
+          GameLightShaderInfo info;
+          for (uint32_t k = 0; k < DrawCallState::kMaxGameLights; k++) {
+            const int32_t base = firstIdx + 4 * (int32_t) k;
+            if (base + 3 >= kFConstCount || !used[base] || !used[base + 2] || !used[base + 3]) break;
+            info.numLights = k + 1;
+          }
+          info.hemisphere = used[firstIdx - 5] && used[firstIdx - 3] && used[firstIdx - 2] && used[firstIdx - 1];
+          infoIt = sShaderInfo.emplace(vs, info).first;
+          if (info.numLights > 0 || info.hemisphere) {
+            Logger::info(str::format("[RTX-GameLight-VS] vs=", vs->GetName(), " lights=", info.numLights, " hemisphere=", info.hemisphere));
+          }
+        }
+        const GameLightShaderInfo& info = infoIt->second;
+
+        if ((info.numLights > 0 || info.hemisphere) && wvpIdx + 3 < kFConstCount) {
+          const Vector4 m0 = fc[wvpIdx], m1 = fc[wvpIdx + 1], m2 = fc[wvpIdx + 2], m3 = fc[wvpIdx + 3];
+          auto dot4 = [](const Vector4& a, const Vector4& b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; };
+          uint32_t count = 0;
+          for (uint32_t k = 0; k < info.numLights; k++) {
+            const int32_t base = firstIdx + 4 * (int32_t) k;
+            const Vector4& color = fc[base];
+            if (color.x <= 0.f && color.y <= 0.f && color.z <= 0.f) continue; // light off
+            const Vector4 p(fc[base + 3].x, fc[base + 3].y, fc[base + 3].z, 1.f);
+            m_activeDrawCallState.gameLightClipPos[count] = Vector4(dot4(m0, p), dot4(m1, p), dot4(m2, p), dot4(m3, p));
+            m_activeDrawCallState.gameLightColor[count] = color;
+            m_activeDrawCallState.gameLightAtten[count] = fc[base + 2];
+            ++count;
+          }
+          m_activeDrawCallState.gameLightCount = count;
+          if (info.hemisphere) {
+            m_activeDrawCallState.hasGameHemisphere = true;
+            m_activeDrawCallState.gameHemisphere[0] = fc[firstIdx - 5];
+            m_activeDrawCallState.gameHemisphere[1] = fc[firstIdx - 3];
+            m_activeDrawCallState.gameHemisphere[2] = fc[firstIdx - 2];
+            m_activeDrawCallState.gameHemisphere[3] = fc[firstIdx - 1];
+          }
+
+          // Raw constants for the first draws of each lit shader, and every distinct hemisphere set.
+          static std::unordered_map<const D3D9CommonShader*, uint32_t> sDrawsLogged;
+          uint32_t& logged = sDrawsLogged[vs];
+          if (logged < 3) {
+            ++logged;
+            std::ostringstream os;
+            os << "[RTX-GameLight-Draw] vs=" << vs->GetName() << " frame=" << m_parent->GetDXVKDevice()->getCurrentFrameId()
+               << " active=" << count << "/" << info.numLights;
+            for (uint32_t k = 0; k < info.numLights; k++) {
+              const int32_t base = firstIdx + 4 * (int32_t) k;
+              os << " L" << k << "{col=(" << fc[base].x << "," << fc[base].y << "," << fc[base].z << "," << fc[base].w << ")"
+                 << " att=(" << fc[base + 2].x << "," << fc[base + 2].y << "," << fc[base + 2].z << "," << fc[base + 2].w << ")"
+                 << " pos=(" << fc[base + 3].x << "," << fc[base + 3].y << "," << fc[base + 3].z << "," << fc[base + 3].w << ")}";
+            }
+            Logger::info(os.str());
+          }
+          if (info.hemisphere) {
+            static std::unordered_set<XXH64_hash_t> sHemiSeen;
+            const Vector4 hemi[3] = { fc[firstIdx - 5], fc[firstIdx - 3], fc[firstIdx - 2] };
+            const XXH64_hash_t hemiHash = XXH64(hemi, sizeof(hemi), 0);
+            if (sHemiSeen.size() < 300 && sHemiSeen.insert(hemiHash).second) {
+              const Vector4& d = fc[firstIdx - 1];
+              Logger::info(str::format("[RTX-GameLight-Hemi] vs=", vs->GetName(), " frame=", m_parent->GetDXVKDevice()->getCurrentFrameId(),
+                " base=(", hemi[0].x, ",", hemi[0].y, ",", hemi[0].z, ",", hemi[0].w, ")",
+                " sky=(", hemi[1].x, ",", hemi[1].y, ",", hemi[1].z, ")",
+                " ground=(", hemi[2].x, ",", hemi[2].y, ",", hemi[2].z, ")",
+                " dir=(", d.x, ",", d.y, ",", d.z, ")"));
+            }
+          }
+        }
+      }
+    }
+    if (RtxOptions::shouldConvertToLight(m_activeDrawCallState.materialData.getHash()) && d3d9State().vertexShader.ptr() != nullptr) {
+      static std::set<std::pair<XXH64_hash_t, size_t>> sLoggedPairs;
+      const D3D9CommonShader* vs = d3d9State().vertexShader->GetCommonShader();
+      const size_t vsHash = DxvkShader::getHash(vs->GetShader(D3D9ShaderPermutations::None));
+      {
+        static uint64_t sConstDumpCount = 0;
+        sConstDumpCount++;
+        if (sConstDumpCount <= 40 || (sConstDumpCount % 2000) < 4) {
+          const auto& fc = d3d9State().vsConsts.fConsts;
+          std::ostringstream os;
+          os << "[RTX-EffectLight-Consts] draw#" << sConstDumpCount << " material=0x" << std::hex << m_activeDrawCallState.materialData.getHash() << std::dec << " frame=" << m_parent->GetDXVKDevice()->getCurrentFrameId();
+          const int regs[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 50, 51 };
+          for (int r : regs) {
+            os << " c" << r << "=(" << fc[r].x << "," << fc[r].y << "," << fc[r].z << "," << fc[r].w << ")";
+          }
+          Logger::info(os.str());
+        }
+      }
+      if (sLoggedPairs.insert({ m_activeDrawCallState.materialData.getHash(), vsHash }).second) {
+        Logger::info(str::format("[RTX-EffectLight-VS] material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec,
+          " vsHash=", vsHash, " vsName=", vs->GetName(), " vertexCount=", geoData.vertexCount, " indexCount=", geoData.indexCount,
+          " worldT=(", d3d9State().transforms[GetTransformIndex(D3DTS_WORLD)][3].x, ",", d3d9State().transforms[GetTransformIndex(D3DTS_WORLD)][3].y, ",", d3d9State().transforms[GetTransformIndex(D3DTS_WORLD)][3].z, ")"));
       }
     }
 

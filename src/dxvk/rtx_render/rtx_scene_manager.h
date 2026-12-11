@@ -122,6 +122,17 @@ struct ExternalDrawState {
 // directly for "SceneObject"'s - which are "unique meshes/geometry", which map 1-to-1 with
 // BLAS entries in raytracing terminology.
 class SceneManager : public CommonDeviceObject, public ResourceCache {
+  // Session 11: game lights extracted from lit vertex shader constants (rtx.gameLightWvpConstantIndex).
+  RTX_OPTION("rtx", float, gameLightIntensity, 0.f, "Scale for Remix sphere lights created from the game's own per-vertex lights (rtx.gameLightWvpConstantIndex). 1.0 makes a white light give the same irradiance as the game's lighting at rtx.gameLightReferenceFraction of the light's range. 0 only logs the lights and creates none.");
+  RTX_OPTION("rtx", float, gameLightRadius, 10.f, "Sphere radius (world units) of lights created from game lights.");
+  RTX_OPTION("rtx", float, gameLightMergeDistance, 10.f, "Game lights read from different draws within this distance (world units) and with the same colour are treated as one light per frame.");
+  RTX_OPTION("rtx", float, gameLightReferenceFraction, 0.5f, "Fraction of a game light's range (where its attenuation reaches 0) at which the Remix light's irradiance is matched to the game's.");
+  RTX_OPTION("rtx", float, effectLightClusterSize, 0.f, "When > 0, effect lights (rtx.lightConverter) are not created one per sprite draw: each frame their radiance is summed into world-space grid cells of this size (world units), and each cell becomes one sphere light at the radiance-weighted centre of its sprites, eased over time (rtx.effectLightClusterRiseTime/FallTime). Stops short-lived sprites from flashing light pools on and off and cuts the light count. 0 = one light per sprite (old behaviour).");
+  RTX_OPTION("rtx", float, effectLightClusterRiseTime, 0.1f, "Time constant (seconds) with which a grouped effect light (rtx.effectLightClusterSize) brightens toward its current radiance. A sprite visible for only one frame reaches 1 - exp(-frameTime/riseTime) of its brightness.");
+  RTX_OPTION("rtx", float, effectLightClusterMinRadiance, 0.3f, "A grouped effect light (rtx.effectLightClusterSize) is dropped once its eased radiance (max component) falls below this, or once it has had no sprites for 3x rtx.effectLightClusterFallTime. Keeps fading lights from piling up (hundreds of nearly invisible lights starve the light sampler).");
+  RTX_OPTION("rtx", float, effectLightClusterMaxRadiance, 0.f, "When > 0, upper limit (brightest colour channel) for one effect light group, so a vehicle with many small lamps does not become one very strong light.");
+  RTX_OPTION("rtx", float, effectLightClusterFallTime, 0.3f, "Time constant (seconds) with which a grouped effect light (rtx.effectLightClusterSize) dims toward its current radiance (and fades out once its sprites are gone).");
+  RTX_OPTION("rtx", float, gameLightFallbackDistance, 100.f, "Reference distance (world units) for game lights whose attenuation never reaches 0.");
 public:
   SceneManager(SceneManager const&) = delete;
   SceneManager& operator=(SceneManager const&) = delete;
@@ -361,6 +372,27 @@ private:
       ReplacementInstance* replacementInstance);
 
   void createEffectLight(Rc<DxvkContext> ctx, const DrawCallState& input, const RtInstance* instance);
+  void createGameLights(const DrawCallState& input);
+  // Session 11: grouped, time-smoothed effect lights (rtx.effectLightClusterSize).
+  struct EffectLightCluster {
+    Vector3 posSum = Vector3(0.f);
+    float weightSum = 0.f;
+    Vector3 radianceSum = Vector3(0.f);
+    uint32_t contributions = 0;
+    Vector3 smoothedRadiance = Vector3(0.f);
+    Vector3 smoothedPos = Vector3(0.f);
+    bool hasPos = false;
+    float idleTime = 0.f;
+  };
+  std::unordered_map<uint64_t, EffectLightCluster> m_effectLightClusters;
+  uint64_t m_nextEffectLightClusterId = 0; // Session 12: tracked groups get sequential ids
+  void accumulateEffectLightCluster(const Vector3& position, const Vector3& radiance);
+  void flushEffectLightClusters();
+  // Session 14: light cast by fire sprites (rtx.fireLightIntensity), grouped like the lamps but with their own limits
+  std::unordered_map<uint64_t, EffectLightCluster> m_fireLightClusters;
+  uint64_t m_nextFireLightClusterId = 0;
+  void accumulateFireLights(const DrawCallState& input);
+  void flushFireLights();
 
   // Print all RtInstances for debugging
   void printAllRtInstances();

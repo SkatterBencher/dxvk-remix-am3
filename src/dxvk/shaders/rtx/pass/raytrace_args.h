@@ -447,6 +447,12 @@ struct RaytraceArgs {
   uint writeSecondaryDenoisingGuides;
   uint writePrimaryVirtualMotionVector;
 
+  // Session 12 (AquaMark3): procedural caustics on the distant light (rtx.caustics*); strength 0 = off
+  float causticStrength;
+  float causticInvScale;
+  float causticSpeed;
+  float causticSharpness;
+
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.
 };

@@ -265,6 +265,15 @@ namespace dxvk {
           const auto oldDirectionalLightIdentity = oldFallbackLightPresent ? m_fallbackLight->getStableIdentity() : kInvalidLightIdentity;
 
           s_fallbackLightDirty = false;
+          {
+            static uint64_t sRadianceLogCounter = 0;
+            sRadianceLogCounter++;
+            if (sRadianceLogCounter <= 5) {
+              const Vector3 rad = fallbackLightRadiance();
+              Logger::info(str::format("[RTX-FallbackRadiance-Log] call=", sRadianceLogCounter,
+                " radiance=(", rad.x, ",", rad.y, ",", rad.z, ")"));
+            }
+          }
           m_fallbackLight.emplace(RtDistantLight(
             // Note: Distant light direction must be normalized, but a non-normalized direction is provided as an option.
             normalize(fallbackLightDirection()),
@@ -272,6 +281,15 @@ namespace dxvk {
             fallbackLightRadiance(),
             fallbackLightVolumetricRadianceScale()
           ));
+          {
+            static uint64_t sIntensityLogCounter = 0;
+            sIntensityLogCounter++;
+            if (sIntensityLogCounter <= 5) {
+              const Vector4 ci = m_fallbackLight->getColorAndIntensity();
+              Logger::info(str::format("[RTX-FallbackIntensity-Log] call=", sIntensityLogCounter,
+                " colorAndIntensity=(", ci.x, ",", ci.y, ",", ci.z, ",", ci.w, ")"));
+            }
+          }
 
           if (oldFallbackLightPresent) {
             // Note: Carry buffer index over from previous frame if the fallback light was present on the last frame.
@@ -406,6 +424,16 @@ namespace dxvk {
     }
 
     assert(offset == m_currentActiveLightCount);
+    {
+      static uint64_t sFallbackLogCounter = 0;
+      sFallbackLogCounter++;
+      if (sFallbackLogCounter <= 10 || sFallbackLogCounter % 60 == 0) {
+        Logger::info(str::format("[RTX-FallbackState-Log] call=", sFallbackLogCounter,
+          " fallbackLightPresent=", m_fallbackLight.has_value(),
+          " linearizedLightCount=", m_linearizedLights.size(),
+          " currentActiveLightCount=", m_currentActiveLightCount));
+      }
+    }
     uint32_t lightsWritten = 0;
 
     const size_t lightsGPUSize = m_currentActiveLightCount * kLightGPUSize;

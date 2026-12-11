@@ -197,7 +197,10 @@ void evalNEEPrimary(
 
   // Accumulate Radiance
 
-  const vec3 commonLightThroughput = lightSampleThroughput * vec3(visibility.attenuation);
+  // Session 14: softened falloff close to local lights (rtx.lightSoftDistance); the sun is too far away to be affected.
+  const float lightDistanceSq = dot(toLight, toLight);
+  const float softFalloff = cb.lightSoftDistanceSq > 0.0f ? lightDistanceSq / (lightDistanceSq + cb.lightSoftDistanceSq) : 1.0f;
+  const vec3 commonLightThroughput = lightSampleThroughput * vec3(visibility.attenuation) * softFalloff;
   const vec3 diffuseLobeLightThroughput = vec3(diffuseLobeWeight) * commonLightThroughput;
   const vec3 specularLobeLightThroughput = vec3(specularLobeWeight) * commonLightThroughput;
   const vec3 diffuseTransmissionLobeLightThroughput = vec3(diffuseTransmissionLobeWeight) * commonLightThroughput;

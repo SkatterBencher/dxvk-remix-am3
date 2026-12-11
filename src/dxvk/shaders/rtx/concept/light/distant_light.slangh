@@ -58,6 +58,57 @@ float distantLightCalcWeight(DistantLight distantLight, VolumeInteraction viewVo
     return calcBt709Luminance(distantLight.radiance);
 }
 
+// Session 12 (AquaMark3): procedural animated caustics (rtx.causticsStrength/Scale/Speed/Sharpness).
+// Two octaves of a domain-warped, animated Worley F2-F1 edge network, squared so strand crossings form bright
+// knots. Mirrors tools/caustics/proto.py; its mean (0.1249 at sharpness 7) normalises the multiplier to average 1.
+uint causticPcg(uint v)
+{
+  v = v * 747796405u + 2891336453u;
+  const uint w = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+
+float causticLayer(vec2 uv, float t, float sharpness)
+{
+  const vec2 cell = floor(uv);
+  const vec2 f = uv - cell;
+  float d1 = 9.0f;
+  float d2 = 9.0f;
+  for (int oy = -1; oy <= 1; ++oy)
+  {
+    for (int ox = -1; ox <= 1; ++ox)
+    {
+      const uint h = causticPcg(uint(int(cell.x) + ox) ^ causticPcg(uint(int(cell.y) + oy)));
+      const vec2 hv = vec2(float(h & 0xFFFFu), float(h >> 16u)) / 65536.0f;
+      const vec2 p = vec2(float(ox) + 0.5f + 0.4f * sin(t + 6.2831853f * hv.x),
+                          float(oy) + 0.5f + 0.4f * sin(t * 0.87f + 6.2831853f * hv.y));
+      const float d = length(p - f);
+      d2 = d < d1 ? d1 : min(d2, d);
+      d1 = min(d1, d);
+    }
+  }
+  return exp(-(d2 - d1) * sharpness);
+}
+
+float causticMultiplier(vec3 position, vec3 lightDirection)
+{
+  if (cb.causticStrength <= 0.0f)
+  {
+    return 1.0f;
+  }
+  // Project along the light direction: coordinates in the plane perpendicular to it (independent of the up axis)
+  const vec3 helper = abs(lightDirection.x) < 0.9f ? vec3(1.0f, 0.0f, 0.0f) : vec3(0.0f, 1.0f, 0.0f);
+  const vec3 tangent = normalize(cross(helper, lightDirection));
+  const vec3 bitangent = cross(lightDirection, tangent);
+  vec2 uv = vec2(dot(position, tangent), dot(position, bitangent)) * cb.causticInvScale;
+  const float t = cb.timeSinceStartSeconds * cb.causticSpeed;
+  uv = vec2(uv.x + 0.30f * sin(uv.y * 1.31f + t * 0.7f), uv.y + 0.30f * sin(uv.x * 1.13f - t * 0.53f));
+  const float l1 = causticLayer(uv, t, cb.causticSharpness);
+  const float l2 = causticLayer(uv * 1.73f + vec2(17.1f, -4.3f), t * 1.31f, cb.causticSharpness);
+  const float pattern = square(0.55f * l1 + 0.45f * l2);
+  return max(0.0f, 1.0f + cb.causticStrength * (pattern / 0.1249f - 1.0f));
+}
+
 LightSample distantLightSampleArea(DistantLight distantLight, vec2 sampleCoordinates, vec3 position)
 {
   // Calculate the sample direction from a cone of directions
@@ -85,7 +136,8 @@ LightSample distantLightSampleArea(DistantLight distantLight, vec2 sampleCoordin
   lightSample.normal = distantNormalSample;
   // Note: This will generate NaNs if cosHalfAngle == 1, but the assumption is that it never will as dirac delta
   // lights are not handled properly by this light model for performance.
-  lightSample.radiance = distantLight.radiance / square(distantLight.sinHalfAngle);
+  lightSample.radiance = distantLight.radiance / square(distantLight.sinHalfAngle)
+                       * causticMultiplier(position, distantLight.direction);
   lightSample.solidAnglePdf = uniformConeSolidAnglePdf;
 
   return lightSample;

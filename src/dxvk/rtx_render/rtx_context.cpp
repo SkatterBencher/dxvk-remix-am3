@@ -1167,6 +1167,21 @@ namespace dxvk {
     // Note: Emissibe blend override emissive intensity always clamped to FLOAT16_MAX, so this packing is fine.
     constants.emissiveBlendOverrideEmissiveIntensity = glm::packHalf1x16(RtxOptions::emissiveBlendOverrideEmissiveIntensity());
     constants.emissiveIntensity = glm::packHalf1x16(RtxOptions::emissiveIntensity());
+    constants.ambientIntensity = std::max(RtxOptions::ambientIntensity(), 0.0f);
+    constants.faintGlow = std::max(RtxOptions::faintGlow(), 0.0f);
+    constants.smokeVolume = std::clamp(RtxOptions::smokeVolume(), 0.0f, 1.0f);
+    constants.ambientColorR = RtxOptions::ambientColor().x;
+    constants.ambientColorG = RtxOptions::ambientColor().y;
+    constants.ambientColorB = RtxOptions::ambientColor().z;
+    constants.particleAmbient = std::max(RtxOptions::particleAmbient(), 0.0f);
+    constants.particleLightScale = std::max(RtxOptions::particleLightScale(), 0.0f);
+    constants.sheenIntensity = std::max(RtxOptions::sheenIntensity(), 0.0f);
+    constants.terrainMacroStrength = std::max(RtxOptions::terrainMacroStrength(), 0.0f);
+    constants.terrainMapExtent = std::max(RtxOptions::terrainMapExtent(), 0.0f);
+    constants.matteRoughness = std::max(RtxOptions::matteRoughness(), 0.0f);
+    constants.fireWhiteness = std::clamp(RtxOptions::fireWhiteness(), 0.0f, 1.0f);
+    constants.lightSoftDistanceSq = RtxOptions::lightSoftDistance() * RtxOptions::lightSoftDistance();
+    constants.terrainMapDetailRepeats = std::max(RtxOptions::terrainMapDetailRepeats(), 1.0f);
     constants.particleSoftnessFactor = glm::packHalf1x16(RtxOptions::particleSoftnessFactor());
 
     constants.psrrMaxBounces = RtxOptions::psrrMaxBounces();
@@ -1396,6 +1411,11 @@ namespace dxvk {
 
     constants.uniformRandomNumber = jenkinsHash(constants.frameIdx);
     constants.vertexColorStrength = RtxOptions::vertexColorStrength();
+    // Session 12 (AquaMark3): procedural caustics on the distant light
+    constants.causticStrength = std::max(0.0f, RtxOptions::causticsStrength());
+    constants.causticInvScale = 1.0f / std::max(1e-3f, RtxOptions::causticsScale());
+    constants.causticSpeed = RtxOptions::causticsSpeed();
+    constants.causticSharpness = std::max(0.1f, RtxOptions::causticsSharpness());
     constants.viewModelRayTMax = RtxOptions::ViewModel::rangeMeters() * RtxOptions::getMeterToWorldUnitScale();
     constants.roughnessDemodulationOffset = m_common->metaDemodulate().demodulateRoughnessOffset();
     

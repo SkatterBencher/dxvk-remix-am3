@@ -742,6 +742,31 @@ struct DrawCallState {
 
   uint32_t drawCallID = 0;
 
+  // Clip-space position of the draw's object-space origin, read from the vertex shader's
+  // fused WVP constants. Used to place effect lights for vertex-captured sprites whose
+  // positions are not CPU-readable.
+  bool hasEffectLightClipPos = false;
+  Vector4 effectLightClipPos = Vector4(0.f);
+  // Sprite colour (rgb) and opacity (w) read from a vertex shader constant
+  // (rtx.effectLightColorConstantIndex); scales the effect light when set.
+  bool hasEffectLightTint = false;
+  // Session 14: light cast by fire sprites (rtx.fireLightIntensity), one entry per particle: clip-space centre and radiance
+  struct FireLightSprite { Vector4 clipPos; Vector3 radiance; };
+  std::vector<FireLightSprite> fireLightSprites;
+  Vector4 effectLightTint = Vector4(1.f);
+
+  // The game's own per-vertex lights, read from the lit vertex shader's float constants
+  // (rtx.gameLightWvpConstantIndex). Clip-space position (object-space position through the
+  // draw's fused WVP), colour and attenuation coefficients (atten = clamp(a + b*d + c*d^2, 0, 1)).
+  static constexpr uint32_t kMaxGameLights = 4;
+  uint32_t gameLightCount = 0;
+  Vector4 gameLightClipPos[kMaxGameLights];
+  Vector4 gameLightColor[kMaxGameLights];
+  Vector4 gameLightAtten[kMaxGameLights];
+  // Hemisphere ambient: [0] base, [1] sky colour, [2] ground colour, [3] direction (object space).
+  bool hasGameHemisphere = false;
+  Vector4 gameHemisphere[4];
+
   bool isDrawingToRaytracedRenderTarget = false;
   bool isUsingRaytracedRenderTarget = false;
 
