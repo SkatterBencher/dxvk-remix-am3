@@ -29,6 +29,7 @@
 #include <unordered_map>
 #include <functional>
 #include <mutex>
+#include <atomic>
 
 // The code is shared between Remix Bridge and Remix Renderer
 #if defined(REMIX_BRIDGE_CLIENT) || defined(REMIX_BRIDGE_SERVER)
@@ -126,6 +127,7 @@ namespace UTIL_NS {
     uint32_t m_workerThreadId = 0;
 
     bool m_isDestroying = false;
+    std::atomic<bool> m_workerQueueReady{ false };
   };
 
   class MessageChannelClient : public MessageChannelBase {

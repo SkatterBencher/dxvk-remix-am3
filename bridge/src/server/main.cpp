@@ -3497,6 +3497,11 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, 
 #endif
 
   BRIDGE_ASSERT_LOG((argCount >= 2), "Command line argument count received to launch server is not as expected");
+  if (argCount < 2) {
+    Logger::err("Server was invoked with fewer than 2 arguments (GUID and version are required). Unable to establish bridge, exiting...");
+    LocalFree(argList);
+    return 1;
+  }
   if (gUniqueIdentifier.setGuid(&argList[0])) {
     Logger::info("Launched server with GUID " + gUniqueIdentifier.toString());
   } else {

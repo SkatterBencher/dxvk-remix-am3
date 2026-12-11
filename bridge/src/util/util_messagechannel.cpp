@@ -151,6 +151,9 @@ bool MessageChannelClient::send(const char* msgName, uint32_t wParam, uint32_t l
 
 MessageChannelServer::~MessageChannelServer() {
   if (m_worker.joinable()) {
+    while (!m_workerQueueReady.load(std::memory_order_acquire)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     ::PostThreadMessage(m_workerThreadId, WM_QUIT, 0, 0);
     m_worker.join();
   }
@@ -201,6 +204,10 @@ bool MessageChannelServer::handshake() {
 }
 
 void MessageChannelServer::workerJob() {
+  MSG dummyMsg;
+  ::PeekMessage(&dummyMsg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+  m_workerQueueReady.store(true, std::memory_order_release);
+
   if (!handshake()) {
     return;
   }

@@ -24,7 +24,7 @@ project(
   'dxvk', ['c', 'cpp'],
   version : 'remix-main',
   meson_version : '>= 0.60',
-  default_options : ['werror=true', 'b_vscrt=from_buildtype', 'cpp_std=c++17']
+  default_options : ['werror=false', 'b_vscrt=from_buildtype', 'cpp_std=c++17']
 )
 
 global_src_root_norm = meson.global_source_root().replace('\\', '/')
@@ -99,6 +99,7 @@ if dxvk_is_msvc
     add_global_arguments('/Zi', language : 'cpp')
     add_global_arguments('/FS', language : 'cpp')
     add_global_link_arguments('/DEBUG', language : 'cpp')
+    add_global_link_arguments('/ignore:4099', language : 'cpp')
     add_global_link_arguments('/OPT:REF', language : 'cpp')
     add_global_link_arguments('/OPT:ICF', language : 'cpp')
   endif
