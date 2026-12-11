@@ -352,6 +352,185 @@ namespace dxvk {
 
     transformData.worldToView = d3d9State().transforms[GetTransformIndex(D3DTS_VIEW)];
     transformData.viewToProjection = d3d9State().transforms[GetTransformIndex(D3DTS_PROJECTION)];
+    // Workaround for games whose vertex shader computes a fused world-view-projection matrix
+    // internally and never calls SetTransform(D3DTS_PROJECTION, ...), leaving the fixed-function
+    // state (and thus the two lines above) at D3D9's identity default. See rtx.conf options
+    // rtx.vertexShaderCameraConstantIndex and rtx.vertexShaderCameraShaderHashes.
+    //
+    // Scoped to a hash allowlist of camera shaders rather than applied to every vertex-shader
+    // draw call: many other shaders reuse the same constant register for unrelated (non-camera)
+    // data, and substituting their output corrupted those draws (visible flashing).
+    const int32_t vsCameraConstIdx = vertexShaderCameraConstantIndex();
+    const D3D9CommonShader* commonVertexShader = d3d9State().vertexShader.ptr() != nullptr
+      ? d3d9State().vertexShader->GetCommonShader() : nullptr;
+    const size_t currentVsHash = commonVertexShader != nullptr
+      ? DxvkShader::getHash(commonVertexShader->GetShader(D3D9ShaderPermutations::None)) : 0;
+
+    // EXPERIMENTAL (not the final fix): cache register c2 from the particle shader hash
+    // 2908436190680258092, found via runtime frame-diffing. Candidate camera position or a
+    // closely related vector (see KRASS engine paper, docs/).
+    static Vector3 sExperimentalLastC2 = Vector3(0.0f);
+    {
+      constexpr size_t kProbeShaderHash = 2908436190680258092ull;
+      if (currentVsHash == kProbeShaderHash) {
+        const auto& probeFConsts = d3d9State().vsConsts.fConsts;
+        constexpr uint32_t kProbeFConstsCount = sizeof(probeFConsts) / sizeof(probeFConsts[0]);
+        if (2 < kProbeFConstsCount) {
+          sExperimentalLastC2 = probeFConsts[2].xyz();
+        }
+      }
+    }
+    static Vector3 sExperimentalViewDir = Vector3(0.0f, 1.0f, 0.0f);
+    {
+      constexpr size_t kViewDirShaderHash = 2977819946212767965ull;
+      if (currentVsHash == kViewDirShaderHash) {
+        const auto& dirFConsts = d3d9State().vsConsts.fConsts;
+        constexpr uint32_t kDirFConstsCount = sizeof(dirFConsts) / sizeof(dirFConsts[0]);
+        if (2 < kDirFConstsCount) {
+          sExperimentalViewDir = dirFConsts[2].xyz();
+        }
+      }
+    }
+
+    if (m_parent->UseProgrammableVS() && commonVertexShader != nullptr) {
+      // Logged once per distinct vertex shader seen, so the real camera shaders' hashes can be
+      // identified (cross-referenced against DXVK_SHADER_DUMP_PATH disassembly for the
+      // "m4x4 oPos, v0, cN" pattern) and pasted into rtx.vertexShaderCameraShaderHashes.
+      static std::unordered_set<size_t> loggedVertexShaderHashes;
+      if (loggedVertexShaderHashes.insert(currentVsHash).second) {
+        Logger::info(str::format(
+          "[RTX-CameraConst-Debug] vertex shader hash=", currentVsHash,
+          " name=", commonVertexShader->GetName()));
+      }
+    }
+
+    // Parsed once from the comma-separated rtx.vertexShaderCameraShaderHashes config string.
+    // Populated for AquaMark3 by cross-referencing every vertex shader hash seen during a capture
+    // run against DXVK_SHADER_DUMP_PATH disassembly, keeping only shaders that compute oPos via
+    // "m4x4 oPos, v0, c3" (149 candidates had register c3 feed oPos; of the ones actually seen in
+    // one captured run, 40 matched that exact pattern and 15 did not -- those 15 reuse c3 for
+    // unrelated per-draw data and must NOT get the substitution, or their geometry is corrupted).
+    static const std::unordered_set<size_t> cameraShaderHashes = []() {
+      std::unordered_set<size_t> hashes;
+      std::stringstream ss(vertexShaderCameraShaderHashes());
+      std::string token;
+      while (std::getline(ss, token, ',')) {
+        if (!token.empty()) {
+          hashes.insert(size_t(std::strtoull(token.c_str(), nullptr, 10)));
+        }
+      }
+      return hashes;
+    }();
+
+    const bool isConfiguredCameraShader = cameraShaderHashes.count(currentVsHash) != 0;
+
+    // Session 11: the real camera, solved from a draw through a world-space shader (no object
+    // transform, e.g. AquaMark3's terrain shader VS_3daab3ef). Its fused WVP rows are P * V; the
+    // game's projection has x scale 1.0, y scale 1.3333 and w = view z, so V's rows are
+    // c[idx]/1, c[idx+1]/1.3333 and c[idx+3], and eye = -R^T t. Verified in run 59: the solved eye
+    // equals the shader's own camera constant (c2) to float precision, rows orthonormal to 1e-7.
+    // (The older "view direction" from the fern shader's c2 is actually a position.)
+    static bool sWorldCamValid = false;
+    static Vector3 sWorldCamX(1.f, 0.f, 0.f), sWorldCamY(0.f, 0.f, 1.f), sWorldCamZ(0.f, 1.f, 0.f), sWorldCamEye(0.f);
+    static uint64_t sWorldCamFrame = 0;
+    static float sWorldCamScaleX = 1.f, sWorldCamScaleY = 1.333333f; // projection scales; the game zooms in some shots (session 14)
+    if (m_parent->UseProgrammableVS() && commonVertexShader != nullptr && vsCameraConstIdx >= 0 && uint32_t(vsCameraConstIdx) + 3 < 256) {
+      static std::unordered_map<const D3D9CommonShader*, bool> sIsWorldCamShader;
+      auto it = sIsWorldCamShader.find(commonVertexShader);
+      if (it == sIsWorldCamShader.end()) {
+        bool match = false;
+        const std::string vsName = commonVertexShader->GetName();
+        std::stringstream ss(cameraFromWorldShaderNames());
+        std::string token;
+        while (std::getline(ss, token, ',')) {
+          if (!token.empty() && vsName.compare(0, token.size(), token) == 0) {
+            match = true;
+          }
+        }
+        it = sIsWorldCamShader.emplace(commonVertexShader, match).first;
+        if (match) {
+          Logger::info(str::format("[RTX-WorldCam] camera source shader: ", vsName));
+        }
+      }
+      if (it->second) {
+        const auto& fConsts = d3d9State().vsConsts.fConsts;
+        const Vector4& r0 = fConsts[vsCameraConstIdx + 0];
+        const Vector4& r1 = fConsts[vsCameraConstIdx + 1];
+        const Vector4& rw = fConsts[vsCameraConstIdx + 3];
+        // Session 14: the view rows are unit length, so the row lengths are the projection scales. With the fixed 1.0 / 1.3333 the camera was
+        // rejected while the game zooms (e.g. game frames ~3340-3406) and the world was rebuilt around an old camera.
+        const float scaleX = std::max(length(Vector3(r0.x, r0.y, r0.z)), 1e-6f);
+        const float scaleY = std::max(length(Vector3(r1.x, r1.y, r1.z)), 1e-6f);
+        const Vector3 Rx = Vector3(r0.x, r0.y, r0.z) / scaleX;
+        const Vector3 Ry = Vector3(r1.x, r1.y, r1.z) / scaleY;
+        const Vector3 Rz = Vector3(rw.x, rw.y, rw.z);
+        const Vector3 t(r0.w / scaleX, r1.w / scaleY, rw.w);
+        const float orthoErr = std::abs(length(Rx) - 1.f) + std::abs(length(Ry) - 1.f) + std::abs(length(Rz) - 1.f) +
+                               std::abs(dot(Rx, Ry)) + std::abs(dot(Ry, Rz)) + std::abs(dot(Rx, Rz));
+        const Vector3 solvedEye = -(Rx * t.x + Ry * t.y + Rz * t.z);
+        const float eyeErr = length(solvedEye - Vector3(fConsts[2].x, fConsts[2].y, fConsts[2].z)); // c2 = camera position of the game
+        const bool mainProjection = std::abs(scaleY / scaleX - 1.333333f) < 0.01f && scaleX > 0.3f && scaleX < 20.f;
+        if (orthoErr < 0.01f && mainProjection && eyeErr < 1.f) {
+          sWorldCamX = Rx; sWorldCamY = Ry; sWorldCamZ = Rz;
+          sWorldCamEye = solvedEye;
+          if (std::abs(scaleX - sWorldCamScaleX) > 0.05f) {
+            static uint32_t sZoomLogged = 0;
+            if (sZoomLogged++ < 200) Logger::info(str::format("[RTX-WorldCam] zoom frame=", GetReflexFrameId(), " scaleX ", sWorldCamScaleX, " -> ", scaleX));
+          }
+          sWorldCamScaleX = scaleX; sWorldCamScaleY = scaleY;
+          sWorldCamValid = true;
+          sWorldCamFrame = GetReflexFrameId();
+        }
+        static uint64_t sLastLog = ~uint64_t(0);
+        const uint64_t f = GetReflexFrameId();
+        if (f != sLastLog && (f % 300) == 0) {
+          sLastLog = f;
+          Logger::info(str::format("[RTX-WorldCam] frame=", f, " eye=(", sWorldCamEye.x, ",", sWorldCamEye.y, ",", sWorldCamEye.z,
+            ") fwd=(", sWorldCamZ.x, ",", sWorldCamZ.y, ",", sWorldCamZ.z, ") orthoErr=", orthoErr, " scale=", scaleX, "/", scaleY, " eyeErr=", eyeErr, " age=", GetReflexFrameId() - sWorldCamFrame, " groundC2=(", fConsts[2].x, ",", fConsts[2].y, ",", fConsts[2].z, ")"));
+        }
+      }
+    }
+
+    if (m_parent->UseProgrammableVS() && vsCameraConstIdx >= 0 && isConfiguredCameraShader) {
+      const auto& fConsts = d3d9State().vsConsts.fConsts;
+      constexpr uint32_t kFConstsCount = sizeof(fConsts) / sizeof(fConsts[0]);
+      if (uint32_t(vsCameraConstIdx) + 3 < kFConstsCount) {
+        {
+          // EXPERIMENTAL: freeze viewToProjection to the first sample seen each frame,
+          // instead of re-reading the churning per-object c3-c6 on every draw call.
+          static uint64_t sFrozenProjFrameId = ~uint64_t(0);
+          static Matrix4 sFrozenProj;
+          constexpr size_t kPinnedReferenceShaderHash = 2907443848177660513ull;
+          const uint64_t curFrameId = GetReflexFrameId();
+          if (curFrameId != sFrozenProjFrameId && currentVsHash == kPinnedReferenceShaderHash) {
+            sFrozenProjFrameId = curFrameId;
+            sFrozenProj = Matrix4(
+              fConsts[vsCameraConstIdx + 0],
+              fConsts[vsCameraConstIdx + 1],
+              fConsts[vsCameraConstIdx + 2],
+              fConsts[vsCameraConstIdx + 3]);
+          }
+          // Session 8: measured from bench-time c3..c6 WVP samples (468 draws): x scale exactly
+          // 1.0 and y scale 1.3333 relative to the w row, i.e. the game's real projection is
+          // fovX 90 deg / fovY 73.74 deg, 4:3, near 1, far ~10000. The session-5 placeholder was
+          // fovY 60 deg (1.299/1.732), which squashed the reconstructed world by ~23%.
+          const Matrix4 sCleanProj(
+            Vector4(sWorldCamScaleX, 0.0f, 0.0f, 0.0f),
+            Vector4(0.0f, sWorldCamScaleY, 0.0f, 0.0f),
+            Vector4(0.0f, 0.0f, 1.0001f, 1.0f),
+            Vector4(0.0f, 0.0f, -1.0001f, 0.0f));
+          transformData.viewToProjection = sCleanProj;
+        }
+        {
+          const bool useWorldCam = sWorldCamValid && !cameraFromWorldShaderNames().empty();
+          const Vector3& eye = useWorldCam ? sWorldCamEye : sExperimentalLastC2;
+          Vector3 zaxis = safeNormalize(sExperimentalViewDir, Vector3(0.0f, 1.0f, 0.0f));
+          const Vector3 worldUp(0.0f, 0.0f, 1.0f);
+          Vector3 xaxis = safeNormalize(cross(worldUp, zaxis), Vector3(1.0f, 0.0f, 0.0f));
+          Vector3 yaxis = cross(zaxis, xaxis);
+          if (useWorldCam) {
+            xaxis = sWorldCamX; yaxis = sWorldCamY; zaxis = sWorldCamZ;
+          }
           // Session 14 diagnostic: every draw of the flyer in the first chapter, with the age of the camera it is placed with
           if (RtxOptions::spriteLogInterval() > 0) {
             XXH64_hash_t h[2] = { 0, 0 };
@@ -409,6 +588,115 @@ namespace dxvk {
       }
     }
 
+    // Session 4/5: runtime constant-register stability diffing. Instead of guessing which
+    // constant register (or which global object feeding a constant register) is the camera from
+    // static analysis, directly observe which registers stay identical across every draw call
+    // within a single frame. A genuine per-frame camera register cannot change within a frame;
+    // per-object data (like the c3-c6 WVP matrix already ruled out in session 3) will.
+    //
+    // Scoped to the same camera-pattern shader hash allowlist as the existing substitution logic
+    // above, and limited to the first kFrameDiffFrameLimit frames, to keep log volume bounded.
+    // Session 5 continued: KRASS engine paper (Direct3D ShaderX, "Visualization with the Krass
+    // Game Engine", p.460) confirms camera position is an explicit (x,y,z) world-space vector
+    // fed into fog/particle vertex shaders specifically -- not necessarily shaders matching the
+    // c3-c6 oPos pattern this allowlist was built from. Widened to scan EVERY vertex shader's
+    // constants, keyed per-shader-hash (a single global state would conflate different shaders'
+    // constants). Bounded to kFrameDiffMaxTrackedShaders distinct hashes to avoid unbounded
+    // memory/log growth.
+    if (m_parent->UseProgrammableVS() && commonVertexShader != nullptr) {
+      constexpr uint32_t kFrameDiffRegisterCount = 256;  // covers the full D3D9 VS float-constant range
+      constexpr uint64_t kFrameDiffFrameLimit = 600;
+      constexpr size_t kFrameDiffMaxTrackedShaders = 64;
+      // Skip this many seconds of wall-clock time after this logging path first activates,
+      // before starting to capture -- the menu/loading screen uses the same shaders and was
+      // polluting earlier captures (confirmed via remix-dxvk.log timestamps: first capture
+      // landed ~18-22s after device creation, well before the real benchmark device re-creation
+      // ~85s later).
+      constexpr double kFrameDiffStartupDelaySeconds = 30.0;
+      const auto& fConsts = d3d9State().vsConsts.fConsts;
+      constexpr uint32_t kFConstsCount = sizeof(fConsts) / sizeof(fConsts[0]);
+      constexpr uint32_t kRegLimit = kFrameDiffRegisterCount < kFConstsCount ? kFrameDiffRegisterCount : kFConstsCount;
+
+      struct FrameDiffState {
+        uint64_t frameId = ~uint64_t(0);
+        uint64_t frameCount = 0;
+        uint32_t drawCallsThisFrame = 0;
+        Vector4 firstValue[kFrameDiffRegisterCount];
+        bool dirty[kFrameDiffRegisterCount] = {};
+        bool seen = false;
+      };
+      static std::unordered_map<size_t, FrameDiffState> sDiffStates;
+      static std::chrono::steady_clock::time_point sFirstActivation;
+      static bool sFirstActivationSet = false;
+
+      if (!sFirstActivationSet) {
+        sFirstActivation = std::chrono::steady_clock::now();
+        sFirstActivationSet = true;
+      }
+      const double secondsSinceActivation = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - sFirstActivation).count();
+
+      if (secondsSinceActivation >= kFrameDiffStartupDelaySeconds) {
+        auto it = sDiffStates.find(currentVsHash);
+        if (it == sDiffStates.end()) {
+          if (sDiffStates.size() < kFrameDiffMaxTrackedShaders) {
+            it = sDiffStates.emplace(currentVsHash, FrameDiffState{}).first;
+          }
+        }
+        if (it != sDiffStates.end()) {
+          FrameDiffState& sDiffState = it->second;
+          const uint64_t currentFrameId = GetReflexFrameId();
+
+          if (currentFrameId != sDiffState.frameId) {
+            // Frame boundary: log the previous frame's stable-register summary before resetting.
+            if (sDiffState.seen && sDiffState.frameCount < kFrameDiffFrameLimit) {
+              std::stringstream nontrivial;
+              uint32_t stableCount = 0;
+              for (uint32_t i = 0; i < kRegLimit; i++) {
+                if (!sDiffState.dirty[i]) {
+                  stableCount++;
+                  const Vector4& v = sDiffState.firstValue[i];
+                  const bool isZero = v.x == 0.0f && v.y == 0.0f && v.z == 0.0f && v.w == 0.0f;
+                  const bool isOne = v.x == 1.0f && v.y == 1.0f && v.z == 1.0f && v.w == 1.0f;
+                  if (!isZero && !isOne) {
+                    if (!nontrivial.str().empty()) nontrivial << " ";
+                    nontrivial << "c" << i << "=(" << v.x << "," << v.y << "," << v.z << "," << v.w << ")";
+                  }
+                }
+              }
+              Logger::info(str::format(
+                "[RTX-FrameDiff2] hash=", currentVsHash,
+                " frame=", sDiffState.frameId,
+                " drawCalls=", sDiffState.drawCallsThisFrame,
+                " stableCount=", stableCount,
+                " nontrivialStable={", nontrivial.str(), "}"));
+            }
+            sDiffState.frameId = currentFrameId;
+            sDiffState.drawCallsThisFrame = 0;
+            sDiffState.seen = true;
+            for (uint32_t i = 0; i < kRegLimit; i++) {
+              sDiffState.dirty[i] = false;
+            }
+            sDiffState.frameCount++;
+          }
+
+          if (sDiffState.frameCount <= kFrameDiffFrameLimit) {
+            sDiffState.drawCallsThisFrame++;
+            for (uint32_t i = 0; i < kRegLimit; i++) {
+              if (sDiffState.drawCallsThisFrame == 1) {
+                sDiffState.firstValue[i] = fConsts[i];
+              } else if (!sDiffState.dirty[i]) {
+                const Vector4& a = sDiffState.firstValue[i];
+                const Vector4& b = fConsts[i];
+                if (a.x != b.x || a.y != b.y || a.z != b.z || a.w != b.w) {
+                  sDiffState.dirty[i] = true;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
     transformData.objectToView = transformData.worldToView * transformData.objectToWorld;
 
     // Some games pass invalid matrices which D3D9 apparently doesnt care about.

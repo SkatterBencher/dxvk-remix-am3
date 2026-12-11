@@ -545,6 +545,15 @@ namespace dxvk {
 
     if (!isCameraValid) {
       ONCE(Logger::info(str::format("[RTX-Compatibility-Info] Trying to raytrace but not detecting a valid camera.")));
+      static auto sCameraInvalidLogStart = std::chrono::steady_clock::now();
+      static uint64_t sCameraInvalidLogCounter = 0;
+      const double sCameraInvalidLogElapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - sCameraInvalidLogStart).count();
+      if (sCameraInvalidLogElapsed >= 45.0) {
+        sCameraInvalidLogCounter++;
+        if (sCameraInvalidLogCounter <= 200) {
+          Logger::info(str::format("[RTX-CameraInvalid-Log] call=", sCameraInvalidLogCounter, " frame=", m_device->getCurrentFrameId(), " raytracingEnabled=", isRaytracingEnabled));
+        }
+      }
     }
 
     // Update frame counter only after actual rendering

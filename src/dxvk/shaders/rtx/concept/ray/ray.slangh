@@ -109,10 +109,14 @@ Ray rayCreatePrimary(Camera camera, vec2 screenUV, float screenSpacePixelSpreadA
 {
   Ray ray;
 
-  ray.origin = cameraGetWorldPosition(camera);
+  const CameraDirections primaryDirections = cameraScreenUVToDirection(camera, screenUV, jitter);
+  // Session 14 (AquaMark3): start at the near plane of the game (1 unit). From the camera position itself, a plant around the camera
+  // filled the whole picture for a frame (game frame 2064).
+  const float gameNearPlane = 1.0f;
+  ray.origin = cameraGetWorldPosition(camera) + primaryDirections.worldDirection * (gameNearPlane / max(abs(primaryDirections.viewDirection.z), 0.1f));
   ray.coneRadius = 0.0f; // Note: Cone radius always 0 to start at the camera
   ray.spreadAngle = screenSpacePixelSpreadAngle;
-  ray.direction = cameraScreenUVToDirection(camera, screenUV, jitter).worldDirection;
+  ray.direction = primaryDirections.worldDirection;
   ray.tMax = floatMax;
 
   return ray;
