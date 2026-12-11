@@ -119,3 +119,11 @@ namespace dxvk {
     uint64_t m_temperatureOffset = 0;
     uint64_t m_temperatureBytes = 0;
   };
+  // Session 14 (AquaMark3): the game's bubbles (rtx.bubbles.*) are drawn as small ray-traced spheres in the composite pass.
+  // The D3D9 side hands over each bubble particle with its frame id; the render thread takes the frame it renders.
+  struct BubbleParticle {
+    float x, y, z;
+    float radius;
+    float alpha;
+  };
+

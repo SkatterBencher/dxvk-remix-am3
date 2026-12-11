@@ -706,6 +706,124 @@ float beamLayer(vec2 uv, float time)
   return sum;
 }
 
+// Session 14 (AquaMark3): the game's bubbles as small ray-traced spheres (rtx.bubbles.*): a bright rim, a glint of the sun and of the
+// water surface, the mist of their own distance in front of them; they dim what lies behind them a little (mostly at the rim).
+void applyBubbles(vec3 origin, vec3 direction, float distance, inout vec3 inscatter, inout vec3 attenuation)
+{
+  if (cb.bubbleCount == 0)
+  {
+    return;
+  }
+  const vec3 sun = cb.volumeArgs.beamDirection; // towards the light, normalized on the CPU
+  const vec3 up = vec3(0.0f, 0.0f, 1.0f);
+  for (uint i = 0; i < cb.bubbleCount; i++)
+  {
+    // Bounding sphere of the particle's cluster first
+    const vec4 cluster = cb.bubbles[i];
+    {
+      const vec3 oc = origin - cluster.xyz;
+      const float b = dot(oc, direction);
+      const float h = b * b - (dot(oc, oc) - cluster.w * cluster.w);
+      if (h <= 0.0f || -b + sqrt(h) <= 0.0f || -b - sqrt(h) >= distance)
+      {
+        continue;
+      }
+    }
+    // Fixed pattern per particle, seeded from its horizontal position (bubbles rise straight up)
+    const uint seed = smokeHash(uint(int(floor(cluster.x * 2.0f))) * 73856093u ^ uint(int(floor(cluster.y * 2.0f))) * 19349663u);
+    for (uint k = 0; k < cb.bubbleClusterCount; k++)
+    {
+    const uint h1 = smokeHash(seed + k * 2654435761u);
+    const uint h2 = smokeHash(h1 ^ 0x9e3779b9u);
+    const vec3 offset = vec3(float(h1 & 1023u), float((h1 >> 10) & 1023u), float((h1 >> 20) & 1023u)) / 511.5f - 1.0f;
+    const float subRadius = cluster.w * cb.bubbleSubSize * (0.6f + 0.7f * float(h2 & 255u) / 255.0f);
+    const vec4 sphere = vec4(cluster.xyz + offset * (cluster.w - subRadius) * cb.bubbleSpread, subRadius);
+    const vec3 oc = origin - sphere.xyz;
+    const float b = dot(oc, direction);
+    const float c = dot(oc, oc) - sphere.w * sphere.w;
+    const float h = b * b - c;
+    if (h <= 0.0f)
+    {
+      continue;
+    }
+    const float t = -b - sqrt(h);
+    if (t <= 0.0f || t >= distance)
+    {
+      continue;
+    }
+    const vec3 n = (origin + direction * t - sphere.xyz) / sphere.w;
+    const float facing = saturate(dot(n, -direction));
+    const float rim = (1.0f - facing) * (1.0f - facing) * (1.0f - facing);
+    const vec3 r = reflect(direction, n);
+    const float glint = pow(saturate(dot(r, sun)), 48.0f) + 0.25f * pow(saturate(dot(r, up)), 6.0f);
+    const float a = cb.bubbleAlpha[i].x;
+    // Refraction: an air bubble in water bends the view outwards, so its inside shows a shrunk, shifted image of what lies behind.
+    // FinalOutput still holds the previous frame's picture there (or this frame's where it is already written), so the point is
+    // projected with the previous frame's camera.
+    if (cb.bubbleRefraction > 0.0f)
+    {
+      const vec3 bent = refract(direction, n, 1.33f);
+      if (dot(bent, bent) > 0.0f)
+      {
+        const vec3 seenPoint = origin + direction * t + bent * clamp(distance - t, 1.0f, 60.0f);
+        const vec2 uv = cameraNDCToScreenUV(cb.camera, cameraWorldPosToPrevNDC(cb.camera, seenPoint));
+        if (all(uv > vec2(0.0f)) && all(uv < vec2(1.0f)))
+        {
+          uint width, height;
+          FinalOutput.GetDimensions(width, height);
+          const vec3 seen = FinalOutput[ivec2(uv * vec2(width, height))].rgb;
+          const float weight = cb.bubbleRefraction * a * facing;
+          inscatter = inscatter * (1.0f - weight) + seen * weight;
+          attenuation *= 1.0f - weight;
+        }
+      }
+    }
+    vec3 mistInscatter = vec3(0.0f);
+    vec3 mistAttenuation = vec3(1.0f);
+    applyMist(origin, direction, t, mistInscatter, mistAttenuation);
+    const vec3 light = cb.bubbleColor * (cb.bubbleRim * rim + cb.bubbleHighlight * glint) * a;
+    const float cover = cb.bubbleOpacity * a * (0.3f + 0.7f * rim);
+    inscatter = inscatter * (1.0f - cover) + light * mistAttenuation;
+    attenuation *= 1.0f - cover;
+    }
+  }
+}
+
+void applyBeams(inout RNG randomState, vec3 origin, vec3 direction, float distance, inout vec3 inscatter)
+{
+  if (cb.volumeArgs.beamIntensity <= 0.0f)
+  {
+    return;
+  }
+  const vec3 beam = cb.volumeArgs.beamDirection; // towards the light, normalized on the CPU
+  const vec3 tangent = normalize(cross(vec3(0.0f, 1.0f, 0.0f), beam));
+  const vec3 bitangent = cross(beam, tangent);
+  const float invScale = 1.0f / cb.volumeArgs.beamScale;
+  const vec2 uvStart = vec2(dot(origin, tangent), dot(origin, bitangent)) * invScale;
+  const vec2 uvStep = vec2(dot(direction, tangent), dot(direction, bitangent)) * invScale;
+  const float time = float(cb.timeSinceStartMS) * 0.001f;
+  const float end = min(distance, 800.0f);
+  const float jitter = getNextSampleBlueNoise(randomState);
+  const uint steps = 48;
+  float light = 0.0f;
+  float previous = 0.0f;
+  for (uint i = 0; i < steps; i++)
+  {
+    const float f = float(i + 1) / float(steps);
+    const float current = end * f * sqrt(f);
+    const float t = lerp(previous, current, jitter);
+    const vec2 uv = uvStart + uvStep * t;
+    const float group = 0.5f + 0.5f * sin(uv.x * 0.71f + 1.7f * sin(uv.y * 0.47f)) * sin(uv.y * 0.63f + 1.3f * sin(uv.x * 0.41f));
+    const float pattern = (beamLayer(uv, time) + 0.5f * beamLayer(uv * 2.3f + vec2(13.1f, -7.7f), time * 1.3f)) * (0.25f + 1.5f * group * group);
+    const float height = clamp((origin.z + direction.z * t - 90.0f) / 260.0f, 0.12f, 1.0f); // brighter towards the surface
+    const float nearFade = t / (t + 140.0f);                                                // no spotlight right in front of the camera
+    light += pattern * height * nearFade * nearFade * exp(-0.003f * t) * (current - previous);
+    previous = current;
+  }
+  const float towards = saturate(dot(direction, beam));
+  inscatter += cb.volumeArgs.beamColor * (cb.volumeArgs.beamIntensity * light * (0.55f + 1.1f * towards * towards * towards * towards));
+}
+
 void applyVolumetricLighting(
   uint2 pixelCoordinate,
   inout RNG randomState,

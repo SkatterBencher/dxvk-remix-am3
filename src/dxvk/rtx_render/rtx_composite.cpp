@@ -434,6 +434,29 @@ namespace dxvk {
     compositeArgs.enableReSTIRGI = RtxOptions::useReSTIRGI();
     compositeArgs.sparseRenderingArgs = rtOutput.m_raytraceArgs.sparseRenderingArgs;
     compositeArgs.volumeArgs = rtOutput.m_raytraceArgs.volumeArgs;
+    // Session 14 (AquaMark3): the game's bubbles as small ray-traced spheres (rtx.bubbles.*)
+    {
+      static_assert(RtxBubbles::kMaxBubbles == COMPOSITE_MAX_BUBBLES);
+      static_assert(offsetof(CompositeArgs, bubbleCount) % 16 == 0, "bubble block must start a 16-byte row");
+      static_assert(offsetof(CompositeArgs, bubbleColor) % 16 == 0, "bubbleColor must start a 16-byte row");
+      static_assert(offsetof(CompositeArgs, bubbles) % 16 == 0, "bubbles[] must start a 16-byte row");
+      const auto& bubbles = RtxBubbles::current();
+      const uint32_t count = RtxBubbles::enable() ? std::min<uint32_t>(uint32_t(bubbles.size()), COMPOSITE_MAX_BUBBLES) : 0u;
+      compositeArgs.bubbleCount = count;
+      compositeArgs.bubbleRim = std::max(RtxBubbles::rim(), 0.f);
+      compositeArgs.bubbleHighlight = std::max(RtxBubbles::highlight(), 0.f);
+      compositeArgs.bubbleColor = RtxBubbles::color();
+      compositeArgs.bubbleOpacity = std::clamp(RtxBubbles::opacity(), 0.f, 1.f);
+      compositeArgs.bubbleClusterCount = uint32_t(std::clamp(RtxBubbles::clusterCount(), 1, 16));
+      compositeArgs.bubbleSubSize = std::clamp(RtxBubbles::subSize(), 0.02f, 1.f);
+      compositeArgs.bubbleSpread = std::clamp(RtxBubbles::spread(), 0.f, 1.f);
+      compositeArgs.bubbleRefraction = std::clamp(RtxBubbles::refraction(), 0.f, 1.f);
+      for (uint32_t i = 0; i < count; i++) {
+        const BubbleParticle& b = bubbles[i];
+        compositeArgs.bubbles[i] = vec4(b.x, b.y, b.z, std::max(b.radius, 0.01f));
+        compositeArgs.bubbleAlpha[i] = vec4(b.alpha, 0.f, 0.f, 0.f);
+      }
+    }
     compositeArgs.useRayReconstruction = ctx->useRayReconstruction();
     compositeArgs.enhanceAlbedo = ctx->useRayReconstruction() && rayReconstruction.enableDetailEnhancement();
     compositeArgs.writeRayReconstructionHitDistance = ctx->useRayReconstruction() ? 1u : 0u;

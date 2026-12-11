@@ -30,6 +30,9 @@
 #define DENOISER_MODE_RELAX 1
 #define DENOISER_MODE_REBLUR 2
 
+// Session 14 (AquaMark3): at most this many bubbles (rtx.bubbles.*)
+#define COMPOSITE_MAX_BUBBLES 512
+
 struct CompositeArgs {
   Camera camera;
   DomeLightArgs domeLightArgs;
@@ -107,4 +110,21 @@ struct CompositeArgs {
   uint writeRayReconstructionHitDistance;
   uint timeSinceStartMS;
   uint enableDlssNrVolumetricControlMask;
+
+  // Session 14 (AquaMark3): the game's bubbles as small ray-traced spheres (rtx.bubbles.*)
+  uint bubbleCount;
+  float bubbleRim;
+  float bubbleHighlight;
+  uint bubbleClusterCount;
+
+  vec3 bubbleColor;
+  float bubbleOpacity;
+
+  float bubbleSubSize;
+  float bubbleSpread;
+  float bubbleRefraction;
+  float bubblePad2;
+
+  vec4 bubbles[COMPOSITE_MAX_BUBBLES];     // centre xyz, radius w
+  vec4 bubbleAlpha[COMPOSITE_MAX_BUBBLES]; // x = opacity of the particle
 };

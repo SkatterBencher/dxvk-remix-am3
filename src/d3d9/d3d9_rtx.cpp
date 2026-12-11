@@ -1424,6 +1424,34 @@ namespace dxvk {
       }
     }
 
+      // Session 14 (AquaMark3): the game's bubbles (rtx.bubbles.*) become ray-traced spheres in the composite pass instead of flat sprites;
+      // as unordered particles their light joined the surface behind them and the mist of that distance hid them.
+      if (RtxBubbles::enable() && m_parent->UseProgrammableVS() && d3d9State().vertexShader.ptr() != nullptr &&
+          d3d9State().renderStates[D3DRS_ALPHABLENDENABLE] && d3d9State().textures[0] != nullptr &&
+          d3d9State().vertexShader->GetCommonShader()->GetName().compare(0, 11, "VS_bd19d3ae") == 0) {
+        D3D9CommonTexture* bubbleTexture = GetCommonTexture(d3d9State().textures[0]);
+        if (bubbleTexture != nullptr && bubbleTexture->GetImage() != nullptr &&
+            lookupHash(RtxBubbles::textures(), bubbleTexture->GetImage()->getHash())) {
+          const auto& fc = d3d9State().vsConsts.fConsts;
+          const uint32_t count = std::min(drawContext.PrimitiveCount / 2, 119u);
+          const uint64_t frame = GetReflexFrameId();
+          for (uint32_t i = 0; i < count; i++) {
+            const Vector4& p = fc[16 + 2 * i];
+            const Vector4& q = fc[17 + 2 * i];
+            BubbleParticle bubble;
+            bubble.x = p.x;
+            bubble.y = p.y;
+            bubble.z = p.z;
+            bubble.radius = q.z * RtxBubbles::sizeScale();
+            bubble.alpha = std::clamp(2.f * (q.y - std::floor(q.y)), 0.f, 1.f);
+            RtxBubbles::submit(frame, bubble);
+          }
+          if (RtxBubbles::hideGameBubbles()) {
+            return { RtxGeometryStatus::Ignored, false };
+          }
+        }
+      }
+
     // Session 14 (AquaMark3): the game's smoke and fire particles start NVIDIA Flow smoke (rtx.flow.*). VS_bd19d3ae is instanced:
     // particle i has position c16[2i].xyz and size c17[2i].z; c17.y packs blue (integer part / 512) and alpha (2 x fraction).
     if (RtxFlow::enable() && m_parent->UseProgrammableVS() && d3d9State().vertexShader.ptr() != nullptr &&
