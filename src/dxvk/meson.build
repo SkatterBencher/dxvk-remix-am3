@@ -236,6 +236,8 @@ dxvk_src = files([
   'rtx_render/rtx_geometry_utils.h',
   'rtx_render/rtx_global_volumetrics.cpp',
   'rtx_render/rtx_global_volumetrics.h',
+  'rtx_render/rtx_flow.cpp',
+  'rtx_render/rtx_flow.h',
   'rtx_render/rtx_gpu_crash_recorder.cpp',
   'rtx_render/rtx_gpu_crash_recorder.h',
   'rtx_render/rtx_hashing.cpp',
@@ -516,10 +518,13 @@ delayimp_dep = declare_dependency(
 	dependencies : [ lib_delayimp])
 dxvk_deps += delayimp_dep
 
+# Session 14 (AquaMark3): NVIDIA Flow 2 headers (the DLLs are loaded at run time)
+nvflow_include_path = include_directories('../../external/nvflow/include/nvflow', '../../external/nvflow/include/nvflowext')
+
 dxvk_lib = static_library('dxvk', dxvk_src, dxvk_version, [generated_dxvk_shaders, rtx_shaders, dxvk_generated_embedded_files],
   link_with           : [ util_lib, spirv_lib, usd_plugins ], 
   dependencies        : [ dxvk_deps ],
-  include_directories : [ dxvk_include_path, dxvk_shader_include_path, rtxdi_include_path, remix_api_include_path, rtxcr_include_path, submodules_include_path ],
+  include_directories : [ dxvk_include_path, dxvk_shader_include_path, nvflow_include_path, rtxdi_include_path, remix_api_include_path, rtxcr_include_path, submodules_include_path ],
   override_options    : ['cpp_std='+dxvk_cpp_std],
   # Force switch statements over enums to either cover all cases or have a default case.
   cpp_args            : dxvk_is_msvc ? ['/we4062'] : ['-Wswitch'],

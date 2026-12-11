@@ -78,6 +78,8 @@
 // Destructor requires the struct definitions
 #include "rtx_sky.h"
 
+#include "rtx_flow.h"
+
 namespace dxvk {
 
   Metrics Metrics::s_instance;
@@ -653,6 +655,25 @@ namespace dxvk {
 
       // Update all the GPU buffers needed to describe the scene
       getSceneManager().prepareSceneData(this, m_execBarriers);
+
+      // Session 14 (AquaMark3): one NVIDIA Flow 2 smoke step per frame (rtx.flow.enable)
+      if (getSceneManager().getSurfaceBuffer() != nullptr) {
+        RtxFlow::get().update(this, m_cachedReflexFrameId);
+      }
+      // Session 14 (AquaMark3): this frame's bubbles for the composite pass (rtx.bubbles.*)
+      RtxBubbles::takeFrame(m_cachedReflexFrameId);
+      if (RtxBubbles::enable() && (m_cachedReflexFrameId % 120) == 0) {
+        const auto& bubbles = RtxBubbles::current();
+        float rMin = 1e30f, rMax = 0.f, aMax = 0.f;
+        for (const BubbleParticle& b : bubbles) {
+          rMin = std::min(rMin, b.radius);
+          rMax = std::max(rMax, b.radius);
+          aMax = std::max(aMax, b.alpha);
+        }
+        Logger::info(str::format("[RTX-Bubbles] f=", m_cachedReflexFrameId, " count=", bubbles.size(), " dropped=", RtxBubbles::lastDropped(),
+                                 " radius=", bubbles.empty() ? 0.f : rMin, "-", rMax, " alphaMax=", aMax,
+                                 " first=", bubbles.empty() ? 0.f : bubbles[0].x, ",", bubbles.empty() ? 0.f : bubbles[0].y, ",", bubbles.empty() ? 0.f : bubbles[0].z));
+      }
       
       // If we really don't have any RT to do, just bail early (could be UI/menus rendering)
       if (getSceneManager().getSurfaceBuffer() != nullptr) {

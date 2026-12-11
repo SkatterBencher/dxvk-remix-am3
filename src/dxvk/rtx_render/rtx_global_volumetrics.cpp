@@ -36,6 +36,7 @@
 #include "dxvk_scoped_annotation.h"
 #include "rtx_context.h"
 #include "rtx_imgui.h"
+#include "rtx_flow.h"
 
 namespace dxvk {
 

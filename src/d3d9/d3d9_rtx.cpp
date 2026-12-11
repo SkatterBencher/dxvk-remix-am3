@@ -1424,6 +1424,86 @@ namespace dxvk {
       }
     }
 
+    // Session 14 (AquaMark3): the game's smoke and fire particles start NVIDIA Flow smoke (rtx.flow.*). VS_bd19d3ae is instanced:
+    // particle i has position c16[2i].xyz and size c17[2i].z; c17.y packs blue (integer part / 512) and alpha (2 x fraction).
+    if (RtxFlow::enable() && m_parent->UseProgrammableVS() && d3d9State().vertexShader.ptr() != nullptr &&
+        d3d9State().renderStates[D3DRS_ALPHABLENDENABLE]) {
+      const auto& rs = d3d9State().renderStates;
+      const bool fire = rs[D3DRS_DESTBLEND] == D3DBLEND_ONE;
+      const bool smoke = rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA && rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA;
+      if ((fire || smoke) && d3d9State().vertexShader->GetCommonShader()->GetName().compare(0, 11, "VS_bd19d3ae") == 0) {
+        const auto& fc = d3d9State().vsConsts.fConsts;
+        const uint32_t count = std::min(drawContext.PrimitiveCount / 2, 119u);
+        const uint64_t frame = GetReflexFrameId();
+        if (RtxFlow::gameEmitters()) {
+          for (uint32_t i = 0; i < count; i++) {
+            const Vector4& p = fc[16 + 2 * i];
+            const Vector4& q = fc[17 + 2 * i];
+            FlowParticle particle;
+            particle.x = p.x;
+            particle.y = p.y;
+            particle.z = p.z;
+            particle.size = q.z;
+            particle.alpha = std::clamp(2.f * (q.y - std::floor(q.y)), 0.f, 1.f);
+            particle.fire = fire ? 1u : 0u;
+            RtxFlow::get().submitParticle(frame, particle);
+          }
+        }
+        // Session 14 (AquaMark3): in the scenes with thick grey clouds the game's own smoke is drawn on top of Flow (rtx.flow.showGameSmokeFrames)
+        static std::string sShowRangesText;
+        static std::vector<std::pair<uint64_t, uint64_t>> sShowRanges;
+        if (sShowRangesText != RtxFlow::showGameSmokeFrames()) {
+          sShowRangesText = RtxFlow::showGameSmokeFrames();
+          sShowRanges.clear();
+          std::stringstream ranges(sShowRangesText);
+          std::string item;
+          while (std::getline(ranges, item, ',')) {
+            const size_t dash = item.find('-');
+            try {
+              const uint64_t a = std::stoull(item.substr(0, dash));
+              const uint64_t b = dash == std::string::npos ? a : std::stoull(item.substr(dash + 1));
+              sShowRanges.emplace_back(a, b);
+            } catch (...) {
+            }
+          }
+        }
+        bool showGameSmoke = false;
+        for (const auto& range : sShowRanges) {
+          showGameSmoke |= frame >= range.first && frame <= range.second;
+        }
+        if (smoke && RtxFlow::hideGameSmoke() && !showGameSmoke) {
+          return { RtxGeometryStatus::Ignored, false };
+        }
+        if (fire && RtxFlow::fireEnable() && RtxFlow::hideGameFire()) {
+          return { RtxGeometryStatus::Ignored, false };
+        }
+      }
+    }
+
+    if (RtxOptions::skipInvisibleSprites() && m_parent->UseProgrammableVS() && d3d9State().vertexShader.ptr() != nullptr) {
+      const auto& fc = d3d9State().vsConsts.fConsts;
+      // oD0 = c7 * vertex colour + c6
+      if (fc[7].w < 0.004f && fc[6].w < 0.004f && d3d9State().renderStates[D3DRS_ALPHABLENDENABLE] && d3d9State().renderStates[D3DRS_DESTBLEND] == D3DBLEND_ONE) {
+        const D3D9CommonShader* shader = d3d9State().vertexShader->GetCommonShader();
+        static std::unordered_map<const D3D9CommonShader*, bool> sIsGlowShader;
+        auto it = sIsGlowShader.find(shader);
+        if (it == sIsGlowShader.end()) {
+          bool match = false;
+          const std::string vsName = shader->GetName();
+          std::stringstream ss(spritePullShaderNames());
+          std::string token;
+          while (std::getline(ss, token, ',')) {
+            match |= !token.empty() && vsName.compare(0, token.size(), token) == 0;
+          }
+          it = sIsGlowShader.emplace(shader, match).first;
+        }
+        if (it->second) {
+          ONCE(Logger::info("[RTX-Compatibility-Info] Skipping invisible glow sprites (rtx.skipInvisibleSprites)."));
+          return { RtxGeometryStatus::Ignored, false };
+        }
+      }
+    }
+
     if (m_activeOcclusionQueries > 0) {
       ONCE(Logger::info(str::format("[RTX-Compatibility-Info] Trying to raytrace an occlusion query. Ignoring.")));
       return { RtxGeometryStatus::Rasterized, false };

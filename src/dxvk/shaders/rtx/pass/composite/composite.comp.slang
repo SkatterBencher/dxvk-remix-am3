@@ -410,6 +410,212 @@ vec3 integrateVolumetricTransmittance(
   return accumulatedTransmittance;
 }
 
+#define PNANOVDB_HLSL
+#define PNANOVDB_ADDRESS_32
+#include "rtx/external/PNanoVDB.h"
+
+// Session 14 (AquaMark3): NVIDIA Flow 2 smoke (rtx.flow.*). The simulated density comes as a NanoVDB float grid (FlowSmoke, read with
+// PNanoVDB). Ray-marched between the camera and the first surface, only inside the grid's bounds. Lit by the sun with the smoke's shadow
+// on itself (a few steps towards the sun), plus a shade term for the side the sun does not reach. Applied before the mist, so mist in
+// front of the smoke still covers it.
+float smokeDensityAt(pnanovdb_grid_handle_t grid, inout pnanovdb_readaccessor_t acc, vec3 worldPosition)
+{
+  const pnanovdb_vec3_t index = pnanovdb_grid_world_to_indexf(FlowSmoke, grid, worldPosition) - 0.5f;
+  const pnanovdb_coord_t base = pnanovdb_coord_t(floor(index));
+  const vec3 f = index - vec3(base);
+  float v[8];
+  for (int i = 0; i < 8; i++)
+  {
+    const pnanovdb_coord_t ijk = base + pnanovdb_coord_t(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+    v[i] = pnanovdb_read_float(FlowSmoke, pnanovdb_readaccessor_get_value_address(PNANOVDB_GRID_TYPE_FLOAT, FlowSmoke, acc, ijk));
+  }
+  const float x0 = lerp(lerp(v[0], v[1], f.x), lerp(v[2], v[3], f.x), f.y);
+  const float x1 = lerp(lerp(v[4], v[5], f.x), lerp(v[6], v[7], f.x), f.y);
+  return max(lerp(x0, x1, f.z), 0.0f);
+}
+
+uint smokeHash(uint v)
+{
+  v = v * 747796405u + 2891336453u;
+  const uint w = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+
+// Value noise in [0, 1], smooth (trilinear with smoothstep weights)
+float smokeValueNoise(vec3 p)
+{
+  const vec3 c = floor(p);
+  vec3 f = p - c;
+  f = f * f * (3.0f - 2.0f * f);
+  const int3 i = int3(c);
+  float v[8];
+  for (int k = 0; k < 8; k++)
+  {
+    const int3 q = i + int3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+    v[k] = float(smokeHash(uint(q.x) * 73856093u ^ smokeHash(uint(q.y) * 19349663u ^ smokeHash(uint(q.z) * 83492791u))) & 0xFFFFu) / 65535.0f;
+  }
+  const float x0 = lerp(lerp(v[0], v[1], f.x), lerp(v[2], v[3], f.x), f.y);
+  const float x1 = lerp(lerp(v[4], v[5], f.x), lerp(v[6], v[7], f.x), f.y);
+  return lerp(x0, x1, f.z);
+}
+
+// Two octaves, drifting slowly so the detail curls instead of standing still
+float smokeDetailNoise(vec3 p, float time)
+{
+  const float scale = 1.0f / cb.volumeArgs.smokeDetailScale;
+  const vec3 drift = vec3(0.31f, -0.23f, 0.17f) * time;
+  return 0.65f * smokeValueNoise((p + drift * cb.volumeArgs.smokeDetailScale) * scale)
+       + 0.35f * smokeValueNoise((p - drift * 1.7f * cb.volumeArgs.smokeDetailScale) * (scale * 2.3f));
+}
+
+float applySmokeShape(float raw, vec3 p, float time)
+{
+  if (raw <= 0.0f)
+  {
+    return 0.0f;
+  }
+  // detail: thin parts are eaten away by the noise, dense cores keep their mass
+  const float n = cb.volumeArgs.smokeDetail > 0.0f ? smokeDetailNoise(p, time) : 0.5f;
+  const float shaped = raw * lerp(1.0f, 0.3f + 1.4f * n, cb.volumeArgs.smokeDetail);
+  // threshold: the thin veil counts as nothing, everything above it proportionally more
+  const float t = cb.volumeArgs.smokeThreshold;
+  return max(shaped - t, 0.0f) / max(1.0f - t, 0.05f);
+}
+
+// Bounds of one Flow grid in world space (axis aligned: scale and offset only)
+void flowGridBounds(pnanovdb_grid_handle_t grid, out vec3 boxMin, out vec3 boxMax)
+{
+  const pnanovdb_root_handle_t root = pnanovdb_tree_get_root(FlowSmoke, pnanovdb_grid_get_tree(FlowSmoke, grid));
+  const vec3 a = pnanovdb_grid_index_to_worldf(FlowSmoke, grid, vec3(pnanovdb_root_get_bbox_min(FlowSmoke, root)));
+  const vec3 b = pnanovdb_grid_index_to_worldf(FlowSmoke, grid, vec3(pnanovdb_root_get_bbox_max(FlowSmoke, root) + 1));
+  boxMin = min(a, b);
+  boxMax = max(a, b);
+}
+
+// Colour of fire from cool (0) to hot (1): dark red, orange, yellow-white
+vec3 fireRamp(float x)
+{
+  const vec3 red = vec3(0.9f, 0.12f, 0.02f);
+  const vec3 orange = vec3(1.0f, 0.42f, 0.07f);
+  const vec3 yellow = vec3(1.0f, 0.78f, 0.38f);
+  return x < 0.5f ? lerp(red, orange, x * 2.0f) : lerp(orange, yellow, x * 2.0f - 1.0f);
+}
+
+void applySmoke(inout RNG randomState, vec3 origin, vec3 direction, float distance, inout vec3 inscatter, inout vec3 attenuation)
+{
+  if (cb.volumeArgs.smokeEnabled == 0)
+  {
+    return;
+  }
+  pnanovdb_grid_handle_t grid;
+  grid.address.byte_offset = 0;
+  const pnanovdb_root_handle_t root = pnanovdb_tree_get_root(FlowSmoke, pnanovdb_grid_get_tree(FlowSmoke, grid));
+  vec3 boxMin, boxMax;
+  flowGridBounds(grid, boxMin, boxMax);
+  // Temperature grid (fire), stored after the smoke grid in the same buffer
+  const bool hasTemperature = cb.volumeArgs.flowTemperatureEnabled != 0;
+  pnanovdb_grid_handle_t tgrid;
+  tgrid.address.byte_offset = cb.volumeArgs.flowTemperatureOffset;
+  if (hasTemperature)
+  {
+    vec3 tMin, tMax;
+    flowGridBounds(tgrid, tMin, tMax);
+    boxMin = min(boxMin, tMin);
+    boxMax = max(boxMax, tMax);
+  }
+  const vec3 safeDirection = vec3(abs(direction.x) > 1.0e-6f ? direction.x : 1.0e-6f,
+                                  abs(direction.y) > 1.0e-6f ? direction.y : 1.0e-6f,
+                                  abs(direction.z) > 1.0e-6f ? direction.z : 1.0e-6f);
+  const vec3 invDirection = 1.0f / safeDirection;
+  const vec3 tA = (boxMin - origin) * invDirection;
+  const vec3 tB = (boxMax - origin) * invDirection;
+  const vec3 tNear = min(tA, tB);
+  const vec3 tFar = max(tA, tB);
+  const float t0 = max(max(max(tNear.x, tNear.y), tNear.z), 0.0f);
+  const float t1 = min(min(min(tFar.x, tFar.y), tFar.z), distance);
+  if (t0 >= t1)
+  {
+    return;
+  }
+
+  pnanovdb_readaccessor_t acc;
+  pnanovdb_readaccessor_init(acc, root);
+  pnanovdb_readaccessor_t tacc;
+  if (hasTemperature)
+  {
+    pnanovdb_readaccessor_init(tacc, pnanovdb_tree_get_root(FlowSmoke, pnanovdb_grid_get_tree(FlowSmoke, tgrid)));
+  }
+  const uint steps = min(uint(ceil((t1 - t0) / cb.volumeArgs.smokeStepSize)), 160u);
+  const float stepLength = (t1 - t0) / float(steps);
+  const float jitter = getNextSampleBlueNoise(randomState);
+  const vec3 sun = cb.volumeArgs.beamDirection;    // towards the sun, normalized on the CPU
+  const float shadowStep = 3.0f * cb.volumeArgs.smokeStepSize;
+  const float time = float(cb.timeSinceStartMS) * 0.001f;
+  const float threshold = cb.volumeArgs.smokeThreshold;
+  const float thresholdScale = 1.0f / max(1.0f - threshold, 0.05f);
+  // Forward scattering (Henyey-Greenstein, g = 0.6, averages to 1): smoke glows when the sun is behind it
+  const float g = 0.6f;
+  const float cosAngle = dot(direction, sun);
+  const float hg = (1.0f - g * g) / pow(max(1.0f + g * g - 2.0f * g * cosAngle, 1.0e-4f), 1.5f);
+  const float phase = lerp(1.0f, hg, cb.volumeArgs.smokeForward);
+  const float fireRange = max(cb.volumeArgs.fireFull - cb.volumeArgs.fireStart, 0.01f);
+  float transmittance = 1.0f;
+  vec3 light = vec3(0.0f);
+  for (uint i = 0; i < steps; i++)
+  {
+    const vec3 p = origin + direction * (t0 + (float(i) + jitter) * stepLength);
+    const float density = applySmokeShape(smokeDensityAt(grid, acc, p), p, time) * cb.volumeArgs.smokeDensity;
+    const float temperature = hasTemperature ? smokeDensityAt(tgrid, tacc, p) : 0.0f;
+    // Fire: hot gas gives off light of its own
+    const float fire = saturate((temperature - cb.volumeArgs.fireStart) / fireRange);
+    if (fire > 0.0f)
+    {
+      light += transmittance * fireRamp(fire) * (fire * cb.volumeArgs.fireIntensity * 0.1f * stepLength);
+    }
+    if (density <= 1.0e-5f)
+    {
+      continue;
+    }
+    // Smoke between this point and the sun (4 steps, growing)
+    float shadowDepth = 0.0f;
+    float s = 0.0f;
+    for (uint k = 0; k < 4; k++)
+    {
+      const float len = shadowStep * float(1u << k);
+      s += len;
+      shadowDepth += max(smokeDensityAt(grid, acc, p + sun * (s - 0.5f * len)) - threshold, 0.0f) * thresholdScale * len;
+    }
+    const float sunVisible = exp(-shadowDepth * cb.volumeArgs.smokeDensity * cb.volumeArgs.smokeShadow);
+    // Light from above (the water surface): dense cores get less of it
+    float upDepth = 0.0f;
+    if (cb.volumeArgs.smokeAmbientOcclusion > 0.0f)
+    {
+      upDepth = max(smokeDensityAt(grid, acc, p + vec3(0.0f, 0.0f, 6.0f)) - threshold, 0.0f) * 9.0f
+              + max(smokeDensityAt(grid, acc, p + vec3(0.0f, 0.0f, 20.0f)) - threshold, 0.0f) * 20.0f;
+      upDepth *= thresholdScale;
+    }
+    const float ambientVisible = exp(-upDepth * cb.volumeArgs.smokeDensity * cb.volumeArgs.smokeAmbientOcclusion);
+    const float shade = cb.volumeArgs.smokeShade;
+    vec3 lit = cb.volumeArgs.smokeColor * ((1.0f - shade) * sunVisible * phase + shade * ambientVisible);
+    // Warm smoke is lit orange from inside by the fire
+    if (temperature > 0.0f && cb.volumeArgs.fireSmokeGlow > 0.0f)
+    {
+      const float warm = saturate(temperature / max(cb.volumeArgs.fireFull, 0.01f));
+      lit += fireRamp(warm) * (warm * warm * cb.volumeArgs.fireSmokeGlow);
+    }
+    const float stepOpacity = 1.0f - exp(-density * stepLength);
+    light += transmittance * stepOpacity * lit;
+    transmittance *= 1.0f - stepOpacity;
+    if (transmittance < 0.01f)
+    {
+      break;
+    }
+  }
+  // Whatever lies behind the smoke (surface light and earlier volumetrics) is dimmed by it
+  inscatter = inscatter * transmittance + light;
+  attenuation *= transmittance;
+}
+
 // Session 14 (AquaMark3): low mist over the seabed. The game blends a fog table by camera height, object height and distance over
 // everything; it is the line-of-sight integral of a density that only depends on height (logistic profile, fits the table).
 // Only the part of the ray inside the mist layer is integrated; the clear water in front of it swallows its light.

@@ -115,6 +115,28 @@ struct VolumeArgs {
   vec3 beamDirection;
   float beamScale;
 
+  // Session 14 (AquaMark3): NVIDIA Flow 2 smoke (rtx.flow.*)
+  vec3 smokeColor;
+  float smokeDensity;
+  uint smokeEnabled;
+  float smokeShade;
+  float smokeShadow;
+  float smokeStepSize;
+
+  float smokeThreshold;
+  float smokeDetail;
+  float smokeDetailScale;
+  float pad_smoke0;
+
+  float fireIntensity;
+  float fireStart;
+  float fireFull;
+  float fireSmokeGlow;
+  float smokeForward;
+  float smokeAmbientOcclusion;
+  uint flowTemperatureOffset;
+  uint flowTemperatureEnabled;
+
   // Session 14 (AquaMark3): distance at which the mist sees the sky and the backdrop (far-plane draws such as the mountain range)
   float mistSkyDistance;
   float skyFogAmount;

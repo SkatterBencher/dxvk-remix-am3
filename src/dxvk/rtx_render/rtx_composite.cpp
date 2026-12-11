@@ -39,6 +39,7 @@
 #include <rtx_shaders/composite.h>
 #include <rtx_shaders/composite_alpha_blend.h>
 #include "rtx_texture_manager.h"
+#include "rtx_flow.h"
 
 namespace dxvk {
 
@@ -132,6 +133,7 @@ namespace dxvk {
         RW_TEXTURE2D(COMPOSITE_DEBUG_VIEW_OUTPUT)
         RW_TEXTURE2D(COMPOSITE_RAY_RECONSTRUCTION_HIT_DISTANCE_OUTPUT)
         RW_TEXTURE2D(COMPOSITE_DLSS_NR_CONTROL_MASK_OUTPUT)
+        STRUCTURED_BUFFER(COMPOSITE_FLOW_SMOKE_INPUT)
       END_PARAMETER()
     };
 
@@ -379,6 +381,11 @@ namespace dxvk {
     ctx->bindResourceView(COMPOSITE_RAY_RECONSTRUCTION_HIT_DISTANCE_OUTPUT,
       ctx->useRayReconstruction() ? rtOutput.m_rayReconstructionHitDistance.view(Resources::AccessType::Write) : nullptr, nullptr);
     ctx->bindResourceView(COMPOSITE_DLSS_NR_CONTROL_MASK_OUTPUT, rtOutput.m_controlMask.view, nullptr);
+    // Session 14 (AquaMark3): NVIDIA Flow 2 smoke
+    {
+      const Rc<DxvkBuffer> smoke = RtxFlow::get().bindingBuffer(ctx->getDevice().ptr());
+      ctx->bindResourceBuffer(COMPOSITE_FLOW_SMOKE_INPUT, DxvkBufferSlice(smoke, 0, smoke->info().size));
+    }
     const DomeLightArgs& domeLightArgs = sceneManager.getLightManager().getDomeLightArgs();
     ctx->bindResourceSampler(COMPOSITE_SKY_LIGHT_TEXTURE, linearSampler);
     if (domeLightArgs.active && domeLightArgs.textureIndex != BINDING_INDEX_INVALID) {

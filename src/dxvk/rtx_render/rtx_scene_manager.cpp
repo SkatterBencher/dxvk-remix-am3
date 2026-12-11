@@ -48,6 +48,7 @@
 #include "dxvk_scoped_annotation.h"
 #include "rtx_lights_data.h"
 #include "rtx_light_utils.h"
+#include "rtx_flow.h"
 
 #include "../util/util_global_time.h"
 #include "../util/util_struct_hash.h"
