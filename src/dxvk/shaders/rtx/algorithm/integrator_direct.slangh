@@ -185,7 +185,12 @@ void evalNEEPrimary(
 
   // SSS is a generic version for diffuse, remove the diffuse lobe when SSS is enabled to avoid duplication.
   const vec3 diffuseLobeWeight = !isDiffusionProfileSss ? splitWeight.diffuseReflectionWeight : vec3(0.0f, 0.0f, 0.0f);
-  const vec3 specularLobeWeight = splitWeight.specularReflectionWeight;
+  // Session 14: the sun is scattered by the water above, so metal shows no mirror image of it (the sheen already holds the glow
+  // overhead); in run 123 it turned distant pipes into white lines. Distant light samples sit 100000 units away.
+  const vec3 toLight = lightSample.position - minimalSurfaceInteraction.position;
+  const float metalness = saturate((calcBt709Luminance(vec3(opaqueSurfaceMaterialInteraction.baseReflectivity)) - 0.045f) * 20.0f);
+  const float sunSpecular = (cb.sheenIntensity > 0.0f && dot(toLight, toLight) > 1.0e9f) ? lerp(1.0f, 0.03f, metalness) : 1.0f;
+  const vec3 specularLobeWeight = splitWeight.specularReflectionWeight * sunSpecular;
   const vec3 diffuseTransmissionLobeWeight = splitWeight.diffuseTransmissionWeight;
 
   // TODO: Handle Transmission Weight

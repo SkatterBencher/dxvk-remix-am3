@@ -786,11 +786,32 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     // Ensure we perform these opacity calculations after the texture operations have been applied to abledo and alpha.
     calcOpaqueSurfaceMaterialOpacity(
       albedo, opacity, surface, opacity, emissiveBlendOverrideInfluence, cb.wboitEnabled);
+
+    // Session 14: ZERO / INVSRCCOLOR only darkens (see InstanceManager::calculateAlphaState)
+    if (!surface.isBlendingDisabled && !surface.isFullyOpaque && uint(surface.blendType) == uint(BlendType::kColor) && surface.invertedBlend)
+    {
+      albedo = vec3(0.0f);
+    }
   }
 
   if (opaqueSurfaceMaterial.flags & OPAQUE_SURFACE_MATERIAL_FLAG_IGNORE_ALPHA_CHANNEL)
   {
     opacity = 1.f;
+  }
+
+  // Session 14 (AquaMark3): smoke puffs as balls instead of flat cards (rtx.smokeVolume). The card is seen as a sphere: thick in the middle and
+  // thin at the rim, so puffs melt into each other, and lit from the sun side. Only for plain alpha-blended particles (smoke), not for glows.
+  if (cb.smokeVolume > 0.0f && surface.isParticle && !surface.isEmissiveBlend && !surface.isBlendingDisabled && !surface.isFullyOpaque)
+  {
+    const vec2 d = fract(surfaceInteraction.textureCoordinates) * 2.0f - 1.0f;
+    const float thickness = sqrt(saturate(1.0f - dot(d, d)));
+    // 1.5 keeps the average opacity of a puff about the same (mean thickness of a disc is 2/3)
+    opacity = saturate(opacity * lerp(1.0f, 1.5f * thickness, cb.smokeVolume));
+    const vec3 facing = dot(vec3(surfaceInteraction.geometryNormal), minimalRayInteraction.viewDirection) >= 0.0f
+      ? vec3(surfaceInteraction.geometryNormal) : -vec3(surfaceInteraction.geometryNormal);
+    const vec3 ball = normalize(vec3(surfaceInteraction.geometryTangent) * d.x + vec3(surfaceInteraction.geometryBitangent) * d.y + facing * max(thickness, 0.05f));
+    const float sunSide = saturate(dot(ball, cb.volumeArgs.beamDirection));
+    albedo *= lerp(1.0f, 0.5f + 0.8f * sunSide, cb.smokeVolume);
   }
   
   // Note: Gamma correct albedo input (be it from a constant or a texture). Currently assuming all textures are not using sRGB formats which
@@ -802,6 +823,14 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   // automatically do this conversion.
   // Todo: Disable this for when a sRGB texture is the source of the emissive color.
   emissiveColor = gammaToLinear(emissiveColor);
+
+  // Session 14: the hottest parts of fire turn white (rtx.fireWhiteness); in the game dozens of additive layers clip to white.
+  // Fire sprites are the only particles with a high emissive intensity (rtx.fireIntensityScale).
+  if (cb.fireWhiteness > 0.0f && surface.isParticle && opaqueSurfaceMaterial.emissiveIntensity >= 8.0f)
+  {
+    const float hottest = max(emissiveColor.r, max(emissiveColor.g, emissiveColor.b));
+    emissiveColor = lerp(emissiveColor, vec3(hottest), cb.fireWhiteness * smoothstep(0.15f, 0.8f, hottest));
+  }
   
   // Apply material modifiers/overrides
   albedo = saturate(albedo * cb.opaqueMaterialArgs.albedoScale + cb.opaqueMaterialArgs.albedoBias);
@@ -925,7 +954,19 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   // Note: Opacity factored into albedo and base reflectivity to ensure NEE and indirect lighting off of objects with opacity properly
   // account for how much light is being transmitted due to the opacity (similar to how Fresnel on glass works).
   opaqueSurfaceMaterialInteraction.albedo = surface.isMatte ? vec3(0) : albedoToAdjustedAlbedo(albedo, metallic, opacity);
-  opaqueSurfaceMaterialInteraction.baseReflectivity = surface.isMatte ? vec3(0) : calcBaseReflectivity(albedo, metallic, opacity);
+  // Session 14: soil and weathered rock (materials whose roughness constant is at least rtx.matteRoughness, non-metal) get no
+  // specular lobe. With dark albedo and a strong sun, its grey grazing reflection was brighter than the diffuse light when
+  // looking towards the sun: the texture vanished and came back as the camera moved.
+  const bool isMatteGround = cb.matteRoughness > 0.0f && opaqueSurfaceMaterial.roughnessConstant >= cb.matteRoughness && metallic < 0.05f;
+  opaqueSurfaceMaterialInteraction.baseReflectivity = (surface.isMatte || isMatteGround) ? vec3(0) : calcBaseReflectivity(
+    // Session 14: worn metal reflects like steel, not like the dark paint colour (the game blends in its cube map untinted).
+    (metallicLoaded && !isTerrainMapped) ? max(albedo, vec3(0.5f)) : albedo, metallic, opacity);
+  // Paint, rust and dirt next to the metal are matte: their grey sun reflection at shallow angles made whole pipes pale and distant
+  // ones white lines (runs 123/124), same effect as on the ground before run 120.
+  if (metallicLoaded && !isTerrainMapped)
+  {
+    opaqueSurfaceMaterialInteraction.baseReflectivity *= smoothstep(0.02f, 0.12f, metallic);
+  }
    
   // Note: Roughness loaded from texture is a perceptual roughness value (for optimal encoding), so this works as intended.
   calcRoughness(roughness, opaqueSurfaceMaterial.anisotropy,

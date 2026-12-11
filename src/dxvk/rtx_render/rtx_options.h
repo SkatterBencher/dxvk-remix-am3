@@ -341,9 +341,16 @@ namespace dxvk {
                     args.flags = RtxOptionFlags::UserSetting);
     RTX_OPTION_ENV("rtx", RaytraceModePreset, raytraceModePreset, RaytraceModePreset::Auto, "DXVK_RAYTRACE_MODE_PRESET_TYPE", "");
     RTX_OPTION_FLAG("rtx", bool, lowMemoryGpu, false, RtxOptionFlags::NoSave | RtxOptionFlags::UserSetting, "Enables low memory mode, where we aggressively detune caches and streaming systems to accomodate the lower memory available.");
+    RTX_OPTION("rtx", float, smokeVolume, 0.0f, "Session 14 (AquaMark3): draw smoke particles as balls (thick middle, thin rim, lit from the sun side) instead of flat cards. 0 = off, 1 = full.");
+    RTX_OPTION("rtx", float, faintGlow, 0.0f, "Session 14 (AquaMark3): share of the light that faint additive surfaces lose in weighted blended OIT to add back. 0 = off, 1 = true additive blending.");
+    RTX_OPTION("rtx", float, particleAmbient, 0.0f, "Session 14 (AquaMark3): self-colour of alpha-blended particles (smoke), added as albedo * particleAmbient. The game bakes the final colour into the sprites and does not light them.");
+    RTX_OPTION("rtx", float, particleLightScale, 1.0f, "Session 14 (AquaMark3): scale on the light that alpha-blended particles receive from the scene (see rtx.particleAmbient).");
+    RTX_OPTION("rtx", float, sheenIntensity, 0.0f, "Session 14 (AquaMark3): brightness of a soft overhead reflection on smooth opaque surfaces, standing in for the masked environment maps of the game. 0 = off.");
     RTX_OPTION("rtx", float, terrainMacroStrength, 0.0f, "Session 14 (AquaMark3): strength of large-scale variation on the ground (its own texture at two larger scales), so distant terrain does not fade to one flat colour. 0 = off.");
     RTX_OPTION("rtx", float, terrainMapExtent, 0.0f, "Session 14 (AquaMark3): size in world units of the terrain-wide colour/light map in the metallic slot of the ground material, read per pixel by world xy. Turns the per-vertex terrain tint off. 0 = off.");
     RTX_OPTION("rtx", float, terrainMapDetailRepeats, 32.0f, "Session 14: how often the ground detail texture repeats across rtx.terrainMapExtent (after rtx.terrainDetailUvScale).");
+    RTX_OPTION("rtx", float, matteRoughness, 0.0f, "Session 14 (AquaMark3): non-metal materials with at least this roughness constant (ground 0.9, rock 0.85) get no specular reflection. 0 = off.");
+    RTX_OPTION("rtx", fast_unordered_set, fireTextures, {}, "Session 14 (AquaMark3): additive fire and explosion sprites whose emission is multiplied by rtx.fireIntensityScale. The game adds dozens of them in gamma space until they saturate to white.");
     RTX_OPTION("rtx", uint32_t, spriteLogInterval, 0, "Session 14 (AquaMark3) diagnostic: every N frames, log all draws with at most 64 vertices (texture, shader, blend state, screen position). 0 = off.");
     RTX_OPTION("rtx", std::string, drawLogFrames, "", "Session 14 (AquaMark3) diagnostic: log every ray traced draw in these frame ranges, e.g. 1303-1313,3074-3082. Empty = off.");
     RTX_OPTION("rtx", float, nearCullDistance, 0.0f, "Session 14 (AquaMark3): solid objects (blend ONE / ZERO) whose origin is within this distance of the camera's vertical axis are back-face culled like in the game, so the camera does not see their inside when it flies through them. 0 = off.");
@@ -352,6 +359,8 @@ namespace dxvk {
     RTX_OPTION("rtx", uint32_t, hideTestLength, 7, "Session 14 diagnostic: frames per entry of rtx.hideTestShaders.");
     RTX_OPTION("rtx", bool, skipNoEffectDraws, false, "Session 14 (AquaMark3): drop draws that cannot change the picture (blend ZERO / ONE, depth or alpha test NEVER).");
     RTX_OPTION("rtx", bool, skipInvisibleSprites, false, "Session 14 (AquaMark3): drop glow sprites (rtx.spritePullShaderNames) with opacity 0. The game draws every lamp as a visible and an invisible quad with the same mesh and texture; Remix sometimes mixed them up and the glow vanished for a frame.");
+    RTX_OPTION("rtx", float, fireWhiteness, 0.0f, "Session 14 (AquaMark3): how far the hottest parts of fire sprites (rtx.fireTextures) turn white, 0-1. In the game dozens of additive layers clip to white.");
+    RTX_OPTION("rtx", float, fireIntensityScale, 1.0f, "Session 14 (AquaMark3): emission multiplier for rtx.fireTextures.");
     RTX_OPTION_ARGS("rtx", float, emissiveIntensity, 1.0f, "A general scale factor on all emissive intensity values globally. Generally per-material emissive intensities should be used, but this option may be useful for debugging without needing to author materials.",
                     args.minValue = 0.0f);
     RTX_OPTION_ARGS("rtx", float, fireflyFilteringLuminanceThreshold, 1000.0f, "Maximum luminance threshold for the firefly filtering to clamp to.",

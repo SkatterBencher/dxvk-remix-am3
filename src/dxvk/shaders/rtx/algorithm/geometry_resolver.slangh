@@ -1622,6 +1622,48 @@ void geometryResolverOutputDebugView(uvec2 pixelCoordinate)
 
 #endif
 
+// Session 14: reflection of the underwater surroundings (rtx.sheenIntensity) on metal, standing in for the game's masked environment
+// maps. Profile fitted to its only cube map (envcubemap.dds): glow overhead, bright haze at the horizon, dark water between them, dim
+// seabed below; wider and flatter on rough metal. The per-pixel metal mask is the original one (albedo alpha, metallic texture).
+// World z is up. Only reflectivity above the dielectric level counts, so ground, rock and plants get none (run 113 gave every
+// surface a fresnel sheen, which turned the whole scene grey).
+float sheenHash(vec3 p)
+{
+  p = fract(p * 0.1031f);
+  p += dot(p, p.yzx + 33.33f);
+  return fract((p.x + p.y) * p.z);
+}
+float sheenNoise(vec3 p)
+{
+  const vec3 i = floor(p);
+  vec3 f = p - i;
+  f = f * f * (3.0f - 2.0f * f);
+  const vec4 a = vec4(sheenHash(i), sheenHash(i + vec3(1, 0, 0)), sheenHash(i + vec3(0, 1, 0)), sheenHash(i + vec3(1, 1, 0)));
+  const vec4 b = vec4(sheenHash(i + vec3(0, 0, 1)), sheenHash(i + vec3(1, 0, 1)), sheenHash(i + vec3(0, 1, 1)), sheenHash(i + vec3(1, 1, 1)));
+  const vec4 c = lerp(a, b, f.z);
+  const vec2 d = lerp(c.xy, c.zw, f.y);
+  return lerp(d.x, d.y, f.x);
+}
+vec3 evalOverheadSheen(const PolymorphicSurfaceMaterialInteraction interaction, const vec3 viewDirection)
+{
+  const vec3 r = reflect(-viewDirection, vec3(interaction.shadingNormal));
+  const float rough = saturate(float(interaction.fdata1));                    // fdata1: isotropic roughness
+  const vec3 metal = max(vec3(interaction.vdata1) - 0.045f, vec3(0.0f));       // vdata1: base reflectivity
+  if (all(lessThanEqual(metal, vec3(0.0f))))
+  {
+    return vec3(0.0f);
+  }
+  // Glow overhead, and structure in the surroundings (clouds, ridges), so curved smooth metal shows long streaks like in the game
+  const float g = saturate((dot(r, vec3(-0.144f, 0.0f, 0.99f)) - lerp(0.8f, 0.4f, rough)) / lerp(0.2f, 0.6f, rough));
+  const float glow = pow(g, 2.2f) * lerp(1.0f, 0.4f, rough);
+  const float n = 0.65f * sheenNoise(r * 9.0f + 40.0f) + 0.35f * sheenNoise(r * 23.0f + 80.0f);
+  const float detail = lerp(smoothstep(0.25f, 0.75f, n) * 1.9f, 1.0f, saturate(rough * 2.0f));
+  const float h = (r.z + 0.08f) / lerp(0.13f, 0.5f, rough);
+  const float horizon = exp(-h * h) * lerp(0.3f, 0.1f, rough) * detail;
+  const float base = lerp(0.1f, lerp(0.014f, 0.06f, rough), smoothstep(-0.15f, 0.1f, r.z)) * detail;
+  return metal * (glow * vec3(1.0f, 1.0f, 0.82f) + horizon * vec3(1.0f, 1.0f, 0.65f) + base * vec3(1.0f, 1.0f, 0.45f)) * cb.sheenIntensity;
+}
+
 // This function calculates a diffuse layer contribution for the surface from a combined diffuse layer weight. Do note this weight is typically
 // made up of a shared component and a component from the reflection and/or translucent side of things. This should be added in regardless of if reflection
 // or transmission PSR is actually done, just since there's no need to make this contribution noisy for no reason. This contribution does not work quite

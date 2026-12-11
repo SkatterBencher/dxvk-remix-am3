@@ -169,7 +169,10 @@ bool evaluateOpaqueApproximations(
     // Secondly, in the future this should use spherical harmonics to convert to a diffuse (or perhaps some sort of directional HG phase function to allow
     // for some contribution from behind) distribution so more directionality is respected rather than this simple multiply by 4 hack (which is not super physically correct).
     // Finally, albedo has opacity baked into it already so it does not need to be multiplied in here.
-    emissiveRadiance += opaqueSurfaceMaterialInteraction.albedo * accumulatedOutgoingRadiance * incomingRadianceAttenuation;
+    // Session 14: smoke is mostly self-coloured (rtx.particleAmbient / rtx.particleLightScale); additive sprites already emit.
+    const vec3 particleRadiance = surface.isEmissiveBlend ? accumulatedOutgoingRadiance
+                                                          : accumulatedOutgoingRadiance * cb.particleLightScale + cb.particleAmbient;
+    emissiveRadiance += opaqueSurfaceMaterialInteraction.albedo * particleRadiance * incomingRadianceAttenuation;
   }
 #else
   const bool opacityLightingApprox = false;
@@ -836,6 +839,7 @@ void resolveVertexUnorderedParticles<
 
 #ifdef UNORDERED_RESOLVE_WBOIT
   float3 alphaColorSum = 0..xxx;
+  float3 faintGlowSum = 0..xxx;
   float alphaWeightSum = 0.0f;
   float alphaTransProd = 1.0f;
 #else
@@ -1049,6 +1053,12 @@ void resolveVertexUnorderedParticles<
 
     float3 Ci = src * alphaVal;
     alphaColorSum  += Ci * w;
+    // Session 14 (AquaMark3): the weighted average scales additive light by its own opacity (alpha * luminance), so a glow with 2% alpha keeps
+    // about 1% of its light and disappears (light shafts). Give faint glows back what the coverage term (up to 4 * opacity) loses.
+    if (surface.isEmissiveBlend)
+    {
+      faintGlowSum += src * (1.0f - saturate(cb.wboitEnergyLossCompensation * alphaVal));
+    }
     alphaWeightSum += alphaVal * w;
     alphaTransProd *= (1.f - alphaVal);
 #else
@@ -1099,6 +1109,7 @@ void resolveVertexUnorderedParticles<
     emissiveRadiance += alphaAvg * coverage;
   }
 
+  emissiveRadiance += faintGlowSum * cb.faintGlow;
   radianceAttenuation *= alphaTransProd;
 #else
   for (uint i = 0; i < 4 ; ++i)
@@ -1181,6 +1192,7 @@ void resolveVertexUnordered<
 
 #ifdef UNORDERED_RESOLVE_WBOIT
   float3 alphaColorSum = 0..xxx;
+  float3 faintGlowSum = 0..xxx;
   float alphaWeightSum = 0.0f;
   float alphaTransProd = 1.0f;
 #else
@@ -1487,6 +1499,12 @@ void resolveVertexUnordered<
       // premultiplied color
       float3 Ci = src * alphaVal;
       alphaColorSum  += Ci * w;
+      // Session 14 (AquaMark3): the weighted average scales additive light by its own opacity (alpha * luminance), so a glow with 2% alpha keeps
+      // about 1% of its light and disappears (light shafts). Give faint glows back what the coverage term (up to 4 * opacity) loses.
+      if (surface.isEmissiveBlend)
+      {
+        faintGlowSum += src * (1.0f - saturate(cb.wboitEnergyLossCompensation * alphaVal));
+      }
       alphaWeightSum += alphaVal * w;
       alphaTransProd *= (1.f - alphaVal);
 #else
@@ -1563,6 +1581,7 @@ void resolveVertexUnordered<
     emissiveRadiance += alphaAvg * coverage;
   }
 
+  emissiveRadiance += faintGlowSum * cb.faintGlow;
   radianceAttenuation *= alphaTransProd;
 #else
   // Flush the bins by iterating through them and finding the lowest for each

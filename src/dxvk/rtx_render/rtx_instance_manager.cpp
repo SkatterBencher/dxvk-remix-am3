@@ -854,6 +854,11 @@ namespace dxvk {
           // Double Multiplicative Blending
           blendType = BlendType::kDoubleMultiplicative;
           invertedBlend = false;
+        } else if (srcColorBlendFactor == VkBlendFactor::VK_BLEND_FACTOR_ZERO && dstColorBlendFactor == VkBlendFactor::VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR) {
+          // Session 14: Dst * (1 - SrcColor), dark puffs in AquaMark3 explosions. Bright source darkens, black is transparent.
+          // kColor gives opacity = luminance; the inverted flag (otherwise unused by kColor) makes the shader use black as colour.
+          blendType = BlendType::kColor;
+          invertedBlend = true;
         } else {
           blendEnabled = false;
         }
@@ -1135,7 +1140,8 @@ namespace dxvk {
             materialData = &tmpMaterialData;
             // If the user has decided to override the legacy alpha state, assume they know what they are doing and allow for explicit emission controls.
             tmpMaterialData.getOpaqueMaterialData().setEnableEmission(true);
-            tmpMaterialData.getOpaqueMaterialData().setEmissiveIntensity(RtxOptions::emissiveBlendOverrideEmissiveIntensity());
+            const bool isFire = lookupHash(RtxOptions::fireTextures(), drawCall.getMaterialData().getHash());
+            tmpMaterialData.getOpaqueMaterialData().setEmissiveIntensity(RtxOptions::emissiveBlendOverrideEmissiveIntensity() * (isFire ? RtxOptions::fireIntensityScale() : 1.0f));
             tmpMaterialData.getOpaqueMaterialData().setEmissiveColorTexture(tmpMaterialData.getOpaqueMaterialData().getAlbedoOpacityTexture());
           }
 
