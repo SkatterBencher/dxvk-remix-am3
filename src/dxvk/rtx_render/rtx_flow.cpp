@@ -47,7 +47,7 @@ namespace dxvk {
     if (level == eNvFlowLogLevel_error) {
       Logger::err(str::format("[RTX-Flow] Flow: ", buf));
     } else {
-      Logger::info(str::format("[RTX-Flow] Flow: ", buf));
+      AM3_LOG(str::format("[RTX-Flow] Flow: ", buf));
     }
   }
 
@@ -129,7 +129,7 @@ namespace dxvk {
     }
 
     m_state = s;
-    Logger::info(str::format("[RTX-Flow] Flow loaded from ", folder));
+    AM3_LOG(str::format("[RTX-Flow] Flow loaded from ", folder));
     return true;
   }
 
@@ -166,7 +166,7 @@ namespace dxvk {
       m_emitterPos[1] = p.y + d.y * dist;
       m_emitterPos[2] = p.z + d.z * dist;
       m_hasEmitter = true;
-      Logger::info(str::format("[RTX-Flow] test explosion at ", m_emitterPos[0], ",", m_emitterPos[1], ",", m_emitterPos[2], " frame=", frame));
+      AM3_LOG(str::format("[RTX-Flow] test explosion at ", m_emitterPos[0], ",", m_emitterPos[1], ",", m_emitterPos[2], " frame=", frame));
     }
     bool burst = false;
     if (m_hasEmitter) {
@@ -493,9 +493,9 @@ namespace dxvk {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
     if (logInterval() > 0 && (m_step % uint64_t(logInterval()) == 0 || m_step == 1)) {
       const Vector3 cam = ctx->getSceneManager().getCamera().getPosition(false);
-      Logger::info(str::format("[RTX-Flow] cam=", int(cam.x), ",", int(cam.y), ",", int(cam.z), " particlesMin=", int(m_particleMin[0]), ",", int(m_particleMin[1]), ",", int(m_particleMin[2]),
+      AM3_LOG(str::format("[RTX-Flow] cam=", int(cam.x), ",", int(cam.y), ",", int(cam.z), " particlesMin=", int(m_particleMin[0]), ",", int(m_particleMin[1]), ",", int(m_particleMin[2]),
                                " particlesMax=", int(m_particleMax[0]), ",", int(m_particleMax[1]), ",", int(m_particleMax[2]), " frame=", frame));
-      Logger::info(str::format("[RTX-Flow] frame=", frame, " reflex=", reflexFrameId, " step=", m_step, " burst=", burst ? 1 : 0,
+      AM3_LOG(str::format("[RTX-Flow] frame=", frame, " reflex=", reflexFrameId, " step=", m_step, " burst=", burst ? 1 : 0,
                                " particles=", m_lastParticleCount, " young=", m_lastYoung, " clusters=", m_lastClusterCount, " emitters=", s->spheres.size(), " missed=", m_missedFrames,
                                " smokeBytes=", smokeBytes, " tempBytes=", temperatureBytes, " readbacks=", renderData.nanoVdb.readbackCount, " ms=", ms));
     }

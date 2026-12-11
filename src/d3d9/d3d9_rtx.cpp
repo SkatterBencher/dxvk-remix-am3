@@ -395,7 +395,7 @@ namespace dxvk {
       t.extent = float(n - 1) * spacing;
       t.zMin = *std::min_element(h.begin(), h.end());
       t.zMax = *std::max_element(h.begin(), h.end());
-      Logger::info(str::format("[RTX-StaticTerrain] built ", n, "x", n, " vertices, spacing ", spacing, ", extent ", t.extent, ", uv scale ", uvScale, ", game winding up ", gameWindingUp ? 1 : 0));
+      AM3_LOG(str::format("[RTX-StaticTerrain] built ", n, "x", n, " vertices, spacing ", spacing, ", extent ", t.extent, ", uv scale ", uvScale, ", game winding up ", gameWindingUp ? 1 : 0));
       return true;
     }
   }
@@ -471,7 +471,7 @@ namespace dxvk {
     static uint32_t sLogged = 0;
     if (sLogged < 20 || (GetReflexFrameId() % 1000) == 0) {
       sLogged++;
-      Logger::info(str::format("[RTX-StaticTerrain] f=", GetReflexFrameId(), " game triangles ", geoData.indexCount / 3, " kept outside the map ", kept / 3));
+      AM3_LOG(str::format("[RTX-StaticTerrain] f=", GetReflexFrameId(), " game triangles ", geoData.indexCount / 3, " kept outside the map ", kept / 3));
     }
     geoData.indexBuffer = RasterBuffer(out, 0, indexStride, geoData.indexBuffer.indexType());
     geoData.indexCount = kept;
@@ -502,7 +502,7 @@ namespace dxvk {
       t.hashes[HashComponents::VertexShader] = XXH3_64bits("am3-static-terrain", 18);
       t.hashes.precombine();
       t.hashed = true;
-      Logger::info("[RTX-StaticTerrain] hashed");
+      AM3_LOG("[RTX-StaticTerrain] hashed");
     }
     g.futureGeometryHashes = m_pGeometryWorkers->Schedule([h = t.hashes]() -> GeometryHashes { return h; });
     if (RtxOptions::needsMeshBoundingBox()) {
@@ -687,7 +687,7 @@ namespace dxvk {
           m.rgb[i * 3 + 0] = r; m.rgb[i * 3 + 1] = g; m.rgb[i * 3 + 2] = b;
         }
       }
-      Logger::info(str::format("[RTX-TerrainTint] colour map 0x", std::hex, texHash, std::dec, " fmt=", fmt, " ",
+      AM3_LOG(str::format("[RTX-TerrainTint] colour map 0x", std::hex, texHash, std::dec, " fmt=", fmt, " ",
         d->Width, "x", d->Height, " decoded=", m.w > 0 ? 1 : 0));
       mit = sMaps.emplace(texHash, std::move(m)).first;
     }
@@ -759,7 +759,7 @@ namespace dxvk {
               }
             }
           }
-          Logger::info(str::format("[RTX-TerrainLight] light map 0x", std::hex, lh, " fmt=0x", fmt, std::dec, " ", w, "x", ht, " decoded=", m.w > 0 ? 1 : 0));
+          AM3_LOG(str::format("[RTX-TerrainLight] light map 0x", std::hex, lh, " fmt=0x", fmt, std::dec, " ", w, "x", ht, " decoded=", m.w > 0 ? 1 : 0));
           if (m.w > 0 && !terrainDumpPath().empty()) {
             std::ofstream f(str::format(terrainDumpPath(), "-light-", std::hex, lh, ".bin"), std::ios::binary);
             f.write(reinterpret_cast<const char*>(&m.w), 4); f.write(reinterpret_cast<const char*>(&m.h), 4);
@@ -847,7 +847,7 @@ namespace dxvk {
       geoData.color0Buffer = RasterBuffer(out, 0, 4, VK_FORMAT_B8G8R8A8_UNORM);
       static uint32_t sLogged = 0;
       if (sLogged++ < 10) {
-        Logger::info(str::format("[RTX-TerrainTint] draw verts=", geoData.vertexCount, " avgTint=(",
+        AM3_LOG(str::format("[RTX-TerrainTint] draw verts=", geoData.vertexCount, " avgTint=(",
           sum[0] / geoData.vertexCount, ",", sum[1] / geoData.vertexCount, ",", sum[2] / geoData.vertexCount, ")"));
       }
       return;
@@ -910,7 +910,7 @@ namespace dxvk {
       // "m4x4 oPos, v0, cN" pattern) and pasted into rtx.vertexShaderCameraShaderHashes.
       static std::unordered_set<size_t> loggedVertexShaderHashes;
       if (loggedVertexShaderHashes.insert(currentVsHash).second) {
-        Logger::info(str::format(
+        AM3_LOG(str::format(
           "[RTX-CameraConst-Debug] vertex shader hash=", currentVsHash,
           " name=", commonVertexShader->GetName()));
       }
@@ -961,7 +961,7 @@ namespace dxvk {
         }
         it = sIsWorldCamShader.emplace(commonVertexShader, match).first;
         if (match) {
-          Logger::info(str::format("[RTX-WorldCam] camera source shader: ", vsName));
+          AM3_LOG(str::format("[RTX-WorldCam] camera source shader: ", vsName));
         }
       }
       if (it->second) {
@@ -987,7 +987,7 @@ namespace dxvk {
           sWorldCamEye = solvedEye;
           if (std::abs(scaleX - sWorldCamScaleX) > 0.05f) {
             static uint32_t sZoomLogged = 0;
-            if (sZoomLogged++ < 200) Logger::info(str::format("[RTX-WorldCam] zoom frame=", GetReflexFrameId(), " scaleX ", sWorldCamScaleX, " -> ", scaleX));
+            if (sZoomLogged++ < 200) AM3_LOG(str::format("[RTX-WorldCam] zoom frame=", GetReflexFrameId(), " scaleX ", sWorldCamScaleX, " -> ", scaleX));
           }
           sWorldCamScaleX = scaleX; sWorldCamScaleY = scaleY;
           sWorldCamValid = true;
@@ -997,7 +997,7 @@ namespace dxvk {
         const uint64_t f = GetReflexFrameId();
         if (f != sLastLog && (f % 300) == 0) {
           sLastLog = f;
-          Logger::info(str::format("[RTX-WorldCam] frame=", f, " eye=(", sWorldCamEye.x, ",", sWorldCamEye.y, ",", sWorldCamEye.z,
+          AM3_LOG(str::format("[RTX-WorldCam] frame=", f, " eye=(", sWorldCamEye.x, ",", sWorldCamEye.y, ",", sWorldCamEye.z,
             ") fwd=(", sWorldCamZ.x, ",", sWorldCamZ.y, ",", sWorldCamZ.z, ") orthoErr=", orthoErr, " scale=", scaleX, "/", scaleY, " eyeErr=", eyeErr, " age=", GetReflexFrameId() - sWorldCamFrame, " groundC2=(", fConsts[2].x, ",", fConsts[2].y, ",", fConsts[2].z, ")"));
         }
       }
@@ -1056,7 +1056,7 @@ namespace dxvk {
                 const auto& c = d3d9State().vsConsts.fConsts;
                 const float cx = c[vsCameraConstIdx].w, cy = c[vsCameraConstIdx + 1].w / 1.333333f, cw = c[vsCameraConstIdx + 3].w;
                 const Vector3 world = eye + xaxis * cx + yaxis * cy + zaxis * cw;
-                Logger::info(str::format("[RTX-Flyer] f=", GetReflexFrameId(), " tex=", std::hex, top, std::dec, " ", commonVertexShader->GetName().substr(0, 11),
+                AM3_LOG(str::format("[RTX-Flyer] f=", GetReflexFrameId(), " tex=", std::hex, top, std::dec, " ", commonVertexShader->GetName().substr(0, 11),
                   " age=", GetReflexFrameId() - sWorldCamFrame, " prims=", d3d9State().renderStates[D3DRS_ALPHABLENDENABLE], ":", d3d9State().renderStates[D3DRS_DESTBLEND],
                   " view=", cx, ",", cy, ",", cw, " world=", world.x, ",", world.y, ",", world.z, " eye=", eye.x, ",", eye.y, ",", eye.z));
                 break;
@@ -1079,7 +1079,7 @@ namespace dxvk {
         // 5000th call so bench-time camera matrices get logged (for the real FOV/aspect).
         if ((sSubCallCounter >= 1 && sSubCallCounter <= 400) || (sSubCallCounter % 5000) == 0) {
           const auto& o2w = transformData.objectToWorld;
-          Logger::info(str::format(
+          AM3_LOG(str::format(
             "[RTX-Decompose] call=", sSubCallCounter, " hash=", currentVsHash,
             " WVP_r0=(", fConsts[vsCameraConstIdx + 0].x, ",", fConsts[vsCameraConstIdx + 0].y, ",", fConsts[vsCameraConstIdx + 0].z, ",", fConsts[vsCameraConstIdx + 0].w, ")",
             " WVP_r1=(", fConsts[vsCameraConstIdx + 1].x, ",", fConsts[vsCameraConstIdx + 1].y, ",", fConsts[vsCameraConstIdx + 1].z, ",", fConsts[vsCameraConstIdx + 1].w, ")",
@@ -1090,7 +1090,7 @@ namespace dxvk {
             " O2W_r2=(", o2w[2].x, ",", o2w[2].y, ",", o2w[2].z, ",", o2w[2].w, ")",
             " O2W_r3=(", o2w[3].x, ",", o2w[3].y, ",", o2w[3].z, ",", o2w[3].w, ")"));
         }
-        ONCE(Logger::info(str::format(
+        ONCE(AM3_LOG(str::format(
           "[RTX-CameraConst-Debug] substituting camera matrix from hash=", currentVsHash,
           " idx=", vsCameraConstIdx,
           " c0=(", fConsts[vsCameraConstIdx + 0].x, ",", fConsts[vsCameraConstIdx + 0].y, ",", fConsts[vsCameraConstIdx + 0].z, ",", fConsts[vsCameraConstIdx + 0].w, ")",
@@ -1176,7 +1176,7 @@ namespace dxvk {
                   }
                 }
               }
-              Logger::info(str::format(
+              AM3_LOG(str::format(
                 "[RTX-FrameDiff2] hash=", currentVsHash,
                 " frame=", sDiffState.frameId,
                 " drawCalls=", sDiffState.drawCallsThisFrame,
@@ -1233,7 +1233,7 @@ namespace dxvk {
         static uint32_t sPullLogged = 0;
         if (sPullLogged < 40) {
           sPullLogged++;
-          Logger::info(str::format("[RTX-SpritePull] w=", w, " scale=", m_spritePullScale,
+          AM3_LOG(str::format("[RTX-SpritePull] w=", w, " scale=", m_spritePullScale,
             " zenable=", d3d9State().renderStates[D3DRS_ZENABLE], " zfunc=", d3d9State().renderStates[D3DRS_ZFUNC]));
         }
       }
@@ -1287,7 +1287,7 @@ namespace dxvk {
         static uint64_t sLightLogCounter = 0;
         sLightLogCounter++;
         if (sLightLogCounter <= 30) {
-          Logger::info(str::format("[RTX-LightCount-Log] call=", sLightLogCounter, " activeLights=", activeLightsRT.size()));
+          AM3_LOG(str::format("[RTX-LightCount-Log] call=", sLightLogCounter, " activeLights=", activeLightsRT.size()));
         }
       }
       m_parent->EmitCs([activeLightsRT, lightIdx](DxvkContext* ctx) {
@@ -1352,7 +1352,7 @@ namespace dxvk {
         const std::string psName = d3d9State().pixelShader->GetCommonShader()->GetName();
         for (const auto& prefix : ignoredPsPrefixes) {
           if (psName.compare(0, prefix.size(), prefix) == 0) {
-            ONCE(Logger::info(str::format("[RTX-IgnorePS] ignoring draws with pixel shader ", psName)));
+            ONCE(AM3_LOG(str::format("[RTX-IgnorePS] ignoring draws with pixel shader ", psName)));
             return { RtxGeometryStatus::Ignored, false };
           }
         }
@@ -1399,7 +1399,7 @@ namespace dxvk {
           static uint64_t sLast = ~0ull;
           if (sLast != k) {
             sLast = k;
-            Logger::info(str::format("[RTX-HideTest] f=", frame, " hiding ", sHide[k]));
+            AM3_LOG(str::format("[RTX-HideTest] f=", frame, " hiding ", sHide[k]));
           }
           const std::string vs = d3d9State().vertexShader->GetCommonShader()->GetName();
           const bool isTerrain = vs.compare(0, 11, "VS_3daab3ef") == 0;
@@ -1418,7 +1418,7 @@ namespace dxvk {
       if (noBlendEffect || neverPasses) {
         static uint32_t sSkipped = 0;
         if (sSkipped++ < 50) {
-          Logger::info(str::format("[RTX-NoEffect] f=", GetReflexFrameId(), " blend=", noBlendEffect, " never=", neverPasses, " prims=", drawContext.PrimitiveCount));
+          AM3_LOG(str::format("[RTX-NoEffect] f=", GetReflexFrameId(), " blend=", noBlendEffect, " never=", neverPasses, " prims=", drawContext.PrimitiveCount));
         }
         return { RtxGeometryStatus::Ignored, false };
       }
@@ -1526,7 +1526,7 @@ namespace dxvk {
           it = sIsGlowShader.emplace(shader, match).first;
         }
         if (it->second) {
-          ONCE(Logger::info("[RTX-Compatibility-Info] Skipping invisible glow sprites (rtx.skipInvisibleSprites)."));
+          ONCE(AM3_LOG("[RTX-Compatibility-Info] Skipping invisible glow sprites (rtx.skipInvisibleSprites)."));
           return { RtxGeometryStatus::Ignored, false };
         }
       }
@@ -1700,7 +1700,7 @@ namespace dxvk {
         sSeen[isUi ? 1 : 0]++;
         if (sLogCount[isUi ? 1 : 0] < 20 || (sSeen[isUi ? 1 : 0] % 20000) == 0) {
           sLogCount[isUi ? 1 : 0]++;
-          Logger::info(str::format("[RTX-UiOrtho] vs=", vsName, " wRow=(", wRow.x, ",", wRow.y, ",", wRow.z, ",", wRow.w, ") ui=", isUi ? 1 : 0,
+          AM3_LOG(str::format("[RTX-UiOrtho] vs=", vsName, " wRow=(", wRow.x, ",", wRow.y, ",", wRow.z, ",", wRow.w, ") ui=", isUi ? 1 : 0,
                                    " zwrite=", d3d9State().renderStates[D3DRS_ZWRITEENABLE], " zenable=", d3d9State().renderStates[D3DRS_ZENABLE],
                                    " seen=", sSeen[isUi ? 1 : 0]));
         }
@@ -1842,7 +1842,7 @@ namespace dxvk {
         geoData.forceCullBit = true;
         static uint32_t sNearCull = 0;
         if (sNearCull++ < 400) {
-          Logger::info(str::format("[RTX-NearCull] f=", GetReflexFrameId(), " view=", x, ",", y, ",", z, " verts=", geoData.vertexCount, " cull=", rs[D3DRS_CULLMODE]));
+          AM3_LOG(str::format("[RTX-NearCull] f=", GetReflexFrameId(), " view=", x, ",", y, ",", z, " verts=", geoData.vertexCount, " cull=", rs[D3DRS_CULLMODE]));
         }
       }
     }
@@ -1882,7 +1882,7 @@ namespace dxvk {
           }
           bound += str::format(" s", s, "=0x", std::hex, h, std::dec);
         }
-        Logger::info(str::format("[RTX-MatTex] material=0x", std::hex, matHash,
+        AM3_LOG(str::format("[RTX-MatTex] material=0x", std::hex, matHash,
           " tex0=0x", m_activeDrawCallState.materialData.colorTextures[0].getImageHash(),
           " tex1=0x", m_activeDrawCallState.materialData.colorTextures[1].getImageHash(), std::dec,
           bound, " vs=", vsName, " ps=", psName,
@@ -1897,7 +1897,7 @@ namespace dxvk {
                              "/a", ts[DXVK_TSS_ALPHAOP], ":", ts[DXVK_TSS_ALPHAARG1], ",", ts[DXVK_TSS_ALPHAARG2],
                              "/i", ts[DXVK_TSS_TEXCOORDINDEX]);
         }
-        Logger::info(str::format("[RTX-MatTSS] material=0x", std::hex, matHash, std::dec, tss,
+        AM3_LOG(str::format("[RTX-MatTSS] material=0x", std::hex, matHash, std::dec, tss,
                                  " tfactor=0x", std::hex, d3d9State().renderStates[D3DRS_TEXTUREFACTOR], std::dec,
                                  " atest=", d3d9State().renderStates[D3DRS_ALPHATESTENABLE],
                                  " afunc=", d3d9State().renderStates[D3DRS_ALPHAFUNC],
@@ -1931,7 +1931,7 @@ namespace dxvk {
           D3D9CommonTexture* t = d3d9State().textures[s] != nullptr ? GetCommonTexture(d3d9State().textures[s]) : nullptr;
           tex += str::format(s ? "," : "", std::hex, t != nullptr && t->GetImage() != nullptr ? uint32_t(t->GetImage()->getHash() >> 32) : 0u, std::dec);
         }
-        Logger::info(str::format("[RTX-Draw] f=", frame, " vs=", vs ? d3d9State().vertexShader->GetCommonShader()->GetName().substr(0, 11) : "none",
+        AM3_LOG(str::format("[RTX-Draw] f=", frame, " vs=", vs ? d3d9State().vertexShader->GetCommonShader()->GetName().substr(0, 11) : "none",
           " ps=", d3d9State().pixelShader.ptr() != nullptr ? d3d9State().pixelShader->GetCommonShader()->GetName().substr(0, 11) : "none",
           " tex=", tex, " v=", geoData.vertexCount, " i=", geoData.indexCount,
           " b=", rs[D3DRS_ALPHABLENDENABLE], ":", rs[D3DRS_SRCBLEND], ":", rs[D3DRS_DESTBLEND], " z=", rs[D3DRS_ZENABLE], ":", rs[D3DRS_ZFUNC], ":", rs[D3DRS_ZWRITEENABLE],
@@ -1949,7 +1949,7 @@ namespace dxvk {
             }
             std::string m;
             for (uint32_t r = 3; r < 7; r++) m += str::format(" [", fc[r].x, ",", fc[r].y, ",", fc[r].z, ",", fc[r].w, "]");
-            Logger::info(str::format("[RTX-Box] f=", frame, " ", d3d9State().vertexShader->GetCommonShader()->GetName().substr(0, 11), " tex=", tex, " v=", geoData.vertexCount,
+            AM3_LOG(str::format("[RTX-Box] f=", frame, " ", d3d9State().vertexShader->GetCommonShader()->GetName().substr(0, 11), " tex=", tex, " v=", geoData.vertexCount,
               " lo=", lo[0], ",", lo[1], ",", lo[2], " hi=", hi[0], ",", hi[1], ",", hi[2], " wvp", m));
             if (geoData.vertexCount == 4 && d3d9State().vertexShader->GetCommonShader()->GetName().compare(0, 11, "VS_e8214a9e") == 0) {
               std::string c, v;
@@ -1961,7 +1961,7 @@ namespace dxvk {
                 for (uint32_t a = 0; a < vc0.stride / 4 && a < 12; a++) v += a == 6 ? str::format(std::hex, u[a], std::dec, ",") : str::format(p[a], ",");
                 v += ")";
               }
-              Logger::info(str::format("[RTX-Shaft] f=", frame, " stride=", vc0.stride, c, " verts", v));
+              AM3_LOG(str::format("[RTX-Shaft] f=", frame, " stride=", vc0.stride, c, " verts", v));
             }
           }
         }
@@ -1979,7 +1979,7 @@ namespace dxvk {
             }
             verts += str::format(" bytes=", std::hex, XXH3_64bits(base, vc.stride * geoData.vertexCount), std::dec);
           }
-          Logger::info(str::format("[RTX-Quad] f=", frame, " mat=", std::hex, uint32_t(m_activeDrawCallState.materialData.getHash() >> 32), std::dec,
+          AM3_LOG(str::format("[RTX-Quad] f=", frame, " mat=", std::hex, uint32_t(m_activeDrawCallState.materialData.getHash() >> 32), std::dec,
             " base=", drawContext.BaseVertexIndex, " min=", minIndex, " start=", drawContext.StartIndex, " stride=", vc.stride, " off=", vc.offset, " len=", vc.mappedSlice.length,
             " rows", rows, " verts", verts));
         }
@@ -1989,7 +1989,7 @@ namespace dxvk {
     if (RtxOptions::spriteLogInterval() > 0 && (m_activeDrawCallState.materialData.getHash() >> 32) == 0x1F79B5DAull && m_parent->UseProgrammableVS()) {
       const auto& fc = d3d9State().vsConsts.fConsts;
       if (fc[5].w > 0.f && fc[5].w < 70.f) {
-        Logger::info(str::format("[RTX-Lamp] f=", GetReflexFrameId(), " x=", 960.f + 960.f * fc[2].w / fc[5].w, " y=", 540.f - 540.f * fc[3].w / fc[5].w, " w=", fc[5].w,
+        AM3_LOG(str::format("[RTX-Lamp] f=", GetReflexFrameId(), " x=", 960.f + 960.f * fc[2].w / fc[5].w, " y=", 540.f - 540.f * fc[3].w / fc[5].w, " w=", fc[5].w,
           " a=", fc[7].w, " size=", length(Vector3(fc[2].x, fc[2].y, fc[2].z)), " z=", d3d9State().renderStates[D3DRS_ZENABLE], " q=", m_activeOcclusionQueries));
       }
     }
@@ -2001,7 +2001,7 @@ namespace dxvk {
       const uint32_t m = (batch || vs == "VS_2adaf102") ? 2 : 3;
       const Vector4 p = batch ? Vector4(fc[16].x, fc[16].y, fc[16].z, 1.f) : Vector4(0.f, 0.f, 0.f, 1.f);
       const float w = dot(fc[m + 3], p);
-      Logger::info(str::format("[RTX-Sprite] f=", GetReflexFrameId(), " tex=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec, " ", vs,
+      AM3_LOG(str::format("[RTX-Sprite] f=", GetReflexFrameId(), " tex=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec, " ", vs,
         " ps=", d3d9State().pixelShader.ptr() != nullptr ? d3d9State().pixelShader->GetCommonShader()->GetName().substr(0, 11) : std::string("none"),
         " b=", rs[D3DRS_ALPHABLENDENABLE], ":", rs[D3DRS_SRCBLEND], "/", rs[D3DRS_DESTBLEND], "/", rs[D3DRS_BLENDOP], " at=", rs[D3DRS_ALPHATESTENABLE],
         " v=", geoData.vertexCount, " i=", geoData.indexCount, " x=", w > 0.f ? 960.f + 960.f * dot(fc[m], p) / w : -1.f, " y=", w > 0.f ? 540.f - 540.f * dot(fc[m + 1], p) / w : -1.f, " w=", w,
@@ -2051,7 +2051,7 @@ namespace dxvk {
         if (sBeamLogged < 80) {
           sBeamLogged++;
           const auto& fc0 = d3d9State().vsConsts.fConsts;
-          Logger::info(str::format("[RTX-BeamLight] material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec, " vs=", vsName, " match=", match," verts=", geoData.vertexCount, " idx=", geoData.indexCount, " c17=(", fc0[17].x, ",", fc0[17].y, ",", fc0[17].z, ",", fc0[17].w, ")"));
+          AM3_LOG(str::format("[RTX-BeamLight] material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec, " vs=", vsName, " match=", match," verts=", geoData.vertexCount, " idx=", geoData.indexCount, " c17=(", fc0[17].x, ",", fc0[17].y, ",", fc0[17].z, ",", fc0[17].w, ")"));
         }
       }
       if (match) {
@@ -2074,7 +2074,7 @@ namespace dxvk {
         static uint64_t sFireDraws = 0;
         if (sFireLogged < 300 && (sFireDraws++ % 50) == 0) {
           sFireLogged++;
-          Logger::info(str::format("[RTX-FireLight] draw count=", count, " kept=", m_activeDrawCallState.fireLightSprites.size(),
+          AM3_LOG(str::format("[RTX-FireLight] draw count=", count, " kept=", m_activeDrawCallState.fireLightSprites.size(),
             " c16=(", fc[16].x, ",", fc[16].y, ",", fc[16].z, ",", fc[16].w, ") c17=(", fc[17].x, ",", fc[17].y, ",", fc[17].z, ",", fc[17].w,
             ") c18=(", fc[18].x, ",", fc[18].y, ",", fc[18].z, ",", fc[18].w, ")"));
         }
@@ -2124,7 +2124,7 @@ namespace dxvk {
           ++i;
         }
         it = sPosRow.emplace(vs, row).first;
-        Logger::info(str::format("[RTX-BeamLight] shader ", vs->GetName(), " oPos constant row=", row));
+        AM3_LOG(str::format("[RTX-BeamLight] shader ", vs->GetName(), " oPos constant row=", row));
       }
       const int32_t r = it->second;
       if (r >= 0 && r + 3 < kConstCount) {
@@ -2134,7 +2134,7 @@ namespace dxvk {
           static uint32_t sBeamPlaced = 0;
           if (sBeamPlaced < 60) {
             sBeamPlaced++;
-            Logger::info(str::format("[RTX-BeamLight] placed material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec,
+            AM3_LOG(str::format("[RTX-BeamLight] placed material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec,
               " clip=(", clip.x, ",", clip.y, ",", clip.z, ",", clip.w, ") ndc=(", clip.x / clip.w, ",", clip.y / clip.w, ")"));
           }
         }
@@ -2161,7 +2161,7 @@ namespace dxvk {
           static uint64_t sFlashDraws = 0;
           if (sFlashLogged < 400 && (sFlashDraws++ % 10) == 0) {
             sFlashLogged++;
-            Logger::info(str::format("[RTX-FireLight] flash material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec, " size=", size, " dist=", fc[5].w,
+            AM3_LOG(str::format("[RTX-FireLight] flash material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec, " size=", size, " dist=", fc[5].w,
               " c7=(", fc[7].x, ",", fc[7].y, ",", fc[7].z, ",", fc[7].w, ")"));
           }
         }
@@ -2219,7 +2219,7 @@ namespace dxvk {
           info.hemisphere = used[firstIdx - 5] && used[firstIdx - 3] && used[firstIdx - 2] && used[firstIdx - 1];
           infoIt = sShaderInfo.emplace(vs, info).first;
           if (info.numLights > 0 || info.hemisphere) {
-            Logger::info(str::format("[RTX-GameLight-VS] vs=", vs->GetName(), " lights=", info.numLights, " hemisphere=", info.hemisphere));
+            AM3_LOG(str::format("[RTX-GameLight-VS] vs=", vs->GetName(), " lights=", info.numLights, " hemisphere=", info.hemisphere));
           }
         }
         const GameLightShaderInfo& info = infoIt->second;
@@ -2261,7 +2261,7 @@ namespace dxvk {
                  << " att=(" << fc[base + 2].x << "," << fc[base + 2].y << "," << fc[base + 2].z << "," << fc[base + 2].w << ")"
                  << " pos=(" << fc[base + 3].x << "," << fc[base + 3].y << "," << fc[base + 3].z << "," << fc[base + 3].w << ")}";
             }
-            Logger::info(os.str());
+            AM3_LOG(os.str());
           }
           if (info.hemisphere) {
             static std::unordered_set<XXH64_hash_t> sHemiSeen;
@@ -2269,7 +2269,7 @@ namespace dxvk {
             const XXH64_hash_t hemiHash = XXH64(hemi, sizeof(hemi), 0);
             if (sHemiSeen.size() < 300 && sHemiSeen.insert(hemiHash).second) {
               const Vector4& d = fc[firstIdx - 1];
-              Logger::info(str::format("[RTX-GameLight-Hemi] vs=", vs->GetName(), " frame=", m_parent->GetDXVKDevice()->getCurrentFrameId(),
+              AM3_LOG(str::format("[RTX-GameLight-Hemi] vs=", vs->GetName(), " frame=", m_parent->GetDXVKDevice()->getCurrentFrameId(),
                 " base=(", hemi[0].x, ",", hemi[0].y, ",", hemi[0].z, ",", hemi[0].w, ")",
                 " sky=(", hemi[1].x, ",", hemi[1].y, ",", hemi[1].z, ")",
                 " ground=(", hemi[2].x, ",", hemi[2].y, ",", hemi[2].z, ")",
@@ -2294,11 +2294,11 @@ namespace dxvk {
           for (int r : regs) {
             os << " c" << r << "=(" << fc[r].x << "," << fc[r].y << "," << fc[r].z << "," << fc[r].w << ")";
           }
-          Logger::info(os.str());
+          AM3_LOG(os.str());
         }
       }
       if (sLoggedPairs.insert({ m_activeDrawCallState.materialData.getHash(), vsHash }).second) {
-        Logger::info(str::format("[RTX-EffectLight-VS] material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec,
+        AM3_LOG(str::format("[RTX-EffectLight-VS] material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec,
           " vsHash=", vsHash, " vsName=", vs->GetName(), " vertexCount=", geoData.vertexCount, " indexCount=", geoData.indexCount,
           " worldT=(", d3d9State().transforms[GetTransformIndex(D3DTS_WORLD)][3].x, ",", d3d9State().transforms[GetTransformIndex(D3DTS_WORLD)][3].y, ",", d3d9State().transforms[GetTransformIndex(D3DTS_WORLD)][3].z, ")"));
       }
@@ -2314,7 +2314,7 @@ namespace dxvk {
       if (!m_activeDrawCallState.materialData.isVertexColorBakedLighting && RtxOptions::vertexColorIsBakedLighting()) {
         static std::unordered_set<XXH64_hash_t> loggedRawVertexColorMaterials;
         if (loggedRawVertexColorMaterials.insert(m_activeDrawCallState.materialData.getHash()).second) {
-          Logger::info(str::format("[RTX-RawVColor] material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec,
+          AM3_LOG(str::format("[RTX-RawVColor] material=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec,
                                    " vs=", d3d9State().vertexShader->GetCommonShader()->GetName(),
                                    " color0Captured=", geoData.color0Buffer.defined() ? 1 : 0,
                                    " ps=", m_parent->UseProgrammablePS() ? 1 : 0));
@@ -2776,7 +2776,7 @@ namespace dxvk {
         if (sUvLogged < 60 && (uvConst.x != sLastUv.x || uvConst.y != sLastUv.y)) {
           sUvLogged++;
           sLastUv = uvConst;
-          Logger::info(str::format("[RTX-TerrainUv] frame=", GetReflexFrameId(), " c19=(", uvConst.x, ",", uvConst.y, ",", uvConst.z, ",", uvConst.w, ")"));
+          AM3_LOG(str::format("[RTX-TerrainUv] frame=", GetReflexFrameId(), " c19=(", uvConst.x, ",", uvConst.y, ",", uvConst.z, ",", uvConst.w, ")"));
         }
         m_activeDrawCallState.transformData.textureTransform = Matrix4(Vector4(s, 0.f, 0.f, 0.f), Vector4(0.f, s, 0.f, 0.f), Vector4(0.f, 0.f, 1.f, 0.f), Vector4(-s * uvConst.x, -s * uvConst.y, 0.f, 1.f));
       }

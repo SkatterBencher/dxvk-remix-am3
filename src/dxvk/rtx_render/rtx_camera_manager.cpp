@@ -80,7 +80,7 @@ namespace dxvk {
       static uint64_t sDecomposeLogCounter = 0;
       sDecomposeLogCounter++;
       if (sDecomposeLogCounter <= 20) {
-        Logger::info(str::format("[RTX-Decompose-Log] call=", sDecomposeLogCounter,
+        AM3_LOG(str::format("[RTX-Decompose-Log] call=", sDecomposeLogCounter,
           " fov=", decomposeProjectionParams.fov,
           " shearX=", decomposeProjectionParams.shearX,
           " shearY=", decomposeProjectionParams.shearY,

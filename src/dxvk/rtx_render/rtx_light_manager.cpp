@@ -270,7 +270,7 @@ namespace dxvk {
             sRadianceLogCounter++;
             if (sRadianceLogCounter <= 5) {
               const Vector3 rad = fallbackLightRadiance();
-              Logger::info(str::format("[RTX-FallbackRadiance-Log] call=", sRadianceLogCounter,
+              AM3_LOG(str::format("[RTX-FallbackRadiance-Log] call=", sRadianceLogCounter,
                 " radiance=(", rad.x, ",", rad.y, ",", rad.z, ")"));
             }
           }
@@ -286,7 +286,7 @@ namespace dxvk {
             sIntensityLogCounter++;
             if (sIntensityLogCounter <= 5) {
               const Vector4 ci = m_fallbackLight->getColorAndIntensity();
-              Logger::info(str::format("[RTX-FallbackIntensity-Log] call=", sIntensityLogCounter,
+              AM3_LOG(str::format("[RTX-FallbackIntensity-Log] call=", sIntensityLogCounter,
                 " colorAndIntensity=(", ci.x, ",", ci.y, ",", ci.z, ",", ci.w, ")"));
             }
           }
@@ -428,7 +428,7 @@ namespace dxvk {
       static uint64_t sFallbackLogCounter = 0;
       sFallbackLogCounter++;
       if (sFallbackLogCounter <= 10 || sFallbackLogCounter % 60 == 0) {
-        Logger::info(str::format("[RTX-FallbackState-Log] call=", sFallbackLogCounter,
+        AM3_LOG(str::format("[RTX-FallbackState-Log] call=", sFallbackLogCounter,
           " fallbackLightPresent=", m_fallbackLight.has_value(),
           " linearizedLightCount=", m_linearizedLights.size(),
           " currentActiveLightCount=", m_currentActiveLightCount));

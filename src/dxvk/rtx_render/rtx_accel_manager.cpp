@@ -1313,7 +1313,7 @@ namespace dxvk {
         if (buildInfo.mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR && selectedBlas->contentHashWithoutShader == oldHash && selectedBlas->contentHash != newContentHash) {
           static uint32_t sStale = 0;
           if (sStale++ < 3000) {
-            Logger::info(str::format("[RTX-StaleBlas] dev=", currentFrame, " geometries=", bucket->geometries.size(), " unordered=", bucket->usesUnorderedApproximations));
+            AM3_LOG(str::format("[RTX-StaleBlas] dev=", currentFrame, " geometries=", bucket->geometries.size(), " unordered=", bucket->usesUnorderedApproximations));
           }
         }
         selectedBlas->contentHashWithoutShader = oldHash;

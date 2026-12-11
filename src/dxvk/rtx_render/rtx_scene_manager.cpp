@@ -906,7 +906,7 @@ namespace dxvk {
     const uint32_t frameId = m_device->getCurrentFrameId();
     if (frameId != sFrame) {
       if (sFrame != ~0u && (sFrame % 60) == 0) {
-        Logger::info(str::format("[RTX-GameLight-Frame] frame=", sFrame, " litDraws=", sFrameDraws, " lightRefs=", sFrameRefs,
+        AM3_LOG(str::format("[RTX-GameLight-Frame] frame=", sFrame, " litDraws=", sFrameDraws, " lightRefs=", sFrameRefs,
           " distinct=", sSeen.size(), " created=", sFrameCreated));
       }
       sSeen.clear();
@@ -979,7 +979,7 @@ namespace dxvk {
       ++sDistinctLogged;
       if (sDistinctLogged <= 400 || (sDistinctLogged % 2000) == 0) {
         const Vector3 eye = getCamera().getPosition(false);
-        Logger::info(str::format("[RTX-GameLight] #", sDistinctLogged, " frame=", frameId,
+        AM3_LOG(str::format("[RTX-GameLight] #", sDistinctLogged, " frame=", frameId,
           " world=(", pos.x, ",", pos.y, ",", pos.z, ") eyeDist=", length(pos - eye),
           " clip=(", input.gameLightClipPos[k].x, ",", input.gameLightClipPos[k].y, ",", input.gameLightClipPos[k].z, ",", input.gameLightClipPos[k].w, ")",
           " col=(", c.x, ",", c.y, ",", c.z, ")",
@@ -1089,7 +1089,7 @@ namespace dxvk {
 
     static uint64_t sFlushCount = 0;
     if ((++sFlushCount % 120) == 1) {
-      Logger::info(str::format("[RTX-EffectLight-Cluster] frame=", m_device->getCurrentFrameId(), " sprites=", sprites,
+      AM3_LOG(str::format("[RTX-EffectLight-Cluster] frame=", m_device->getCurrentFrameId(), " sprites=", sprites,
         " contributingCells=", contributing, " activeCells=", m_effectLightClusters.size(), " emitted=", emitted,
         " maxRadiance=", maxRadiance, " dt=", dt));
     }
@@ -1164,7 +1164,7 @@ namespace dxvk {
       rtLight.isDynamic = true;
       m_lightManager.addLight(rtLight, RtLightAntiCullingType::Ignore);
       if (log) {
-        Logger::info(str::format("[RTX-FireLight] frame=", m_device->getCurrentFrameId(), " group=", it->first, " sprites=", sprites, " sum=", raw, " radiance=", m,
+        AM3_LOG(str::format("[RTX-FireLight] frame=", m_device->getCurrentFrameId(), " group=", it->first, " sprites=", sprites, " sum=", raw, " radiance=", m,
           " pos=(", c.smoothedPos.x, ",", c.smoothedPos.y, ",", c.smoothedPos.z, ") eyeDist=", length(c.smoothedPos - getCamera().getPosition(false))));
       }
       ++it;
@@ -1174,7 +1174,7 @@ namespace dxvk {
   void SceneManager::createEffectLight(Rc<DxvkContext> ctx, const DrawCallState& input, const RtInstance* instance) {
     const float effectLightIntensity = RtxOptions::effectLightIntensity();
     if (effectLightIntensity <= 0.f) {
-      ONCE(Logger::info("[RTX-EffectLight-Log] createEffectLight: bail, effectLightIntensity <= 0"));
+      ONCE(AM3_LOG("[RTX-EffectLight-Log] createEffectLight: bail, effectLightIntensity <= 0"));
       return;
     }
 
@@ -1185,7 +1185,7 @@ namespace dxvk {
     const bool haveCpuPositions = bufferData.positionData != nullptr && (bufferData.indexData != nullptr || geometryData.indexCount == 0);
     const bool useBoundingBoxCentroid = !haveCpuPositions && geometryData.boundingBox.isValid();
     if (!haveCpuPositions && !useBoundingBoxCentroid && !input.hasEffectLightClipPos) {
-      ONCE(Logger::info(str::format("[RTX-EffectLight-Log] createEffectLight: bail, no CPU geometry and no bounding box (indexData=", bufferData.indexData != nullptr, " indexCount=", geometryData.indexCount, " positionData=", bufferData.positionData != nullptr, ")")));
+      ONCE(AM3_LOG(str::format("[RTX-EffectLight-Log] createEffectLight: bail, no CPU geometry and no bounding box (indexData=", bufferData.indexData != nullptr, " indexCount=", geometryData.indexCount, " positionData=", bufferData.positionData != nullptr, ")")));
       return;
     }
 
@@ -1195,7 +1195,7 @@ namespace dxvk {
     if (useBoundingBoxCentroid) {
       // Vertex capture replaces the position buffer with a GPU-only buffer; the bounding box
       // was computed from the original CPU positions before that swap.
-      ONCE(Logger::info("[RTX-EffectLight-Log] createEffectLight: no CPU positions, using bounding-box centroid"));
+      ONCE(AM3_LOG("[RTX-EffectLight-Log] createEffectLight: no CPU positions, using bounding-box centroid"));
       centroid = geometryData.boundingBox.getCentroid();
       counter = 1;
     } else if (geometryData.indexCount > 0) {
@@ -1220,7 +1220,7 @@ namespace dxvk {
         viewPos = viewPos * (1.0 / viewPos.w);
       }
       worldPos = Vector4{ getCamera().getViewToWorld(false) * viewPos };
-      ONCE(Logger::info(str::format("[RTX-EffectLight-Log] createEffectLight: using clip-space centre, first clip=(", input.effectLightClipPos.x, ",", input.effectLightClipPos.y, ",", input.effectLightClipPos.z, ",", input.effectLightClipPos.w, ") world=(", worldPos.x, ",", worldPos.y, ",", worldPos.z, ")")));
+      ONCE(AM3_LOG(str::format("[RTX-EffectLight-Log] createEffectLight: using clip-space centre, first clip=(", input.effectLightClipPos.x, ",", input.effectLightClipPos.y, ",", input.effectLightClipPos.z, ",", input.effectLightClipPos.w, ") world=(", worldPos.x, ",", worldPos.y, ",", worldPos.z, ")")));
     } else {
       const Vector4 renderingPos = input.getTransformData().objectToView * Vector4(centroid.x, centroid.y, centroid.z, 1.0f);
       // Note: False used in getViewToWorld since the renderingPos of the object is defined with respect to the game's object to view
@@ -1247,7 +1247,7 @@ namespace dxvk {
       if (std::max({ lightRadiance.x, lightRadiance.y, lightRadiance.z }) < 1e-3f) {
         static uint64_t sSkipCount = 0;
         if (++sSkipCount <= 10 || sSkipCount % 5000 == 0) {
-          Logger::info(str::format("[RTX-EffectLight-Log] skip#", sSkipCount, " hash=0x", std::hex, input.getMaterialData().getHash(), std::dec,
+          AM3_LOG(str::format("[RTX-EffectLight-Log] skip#", sSkipCount, " hash=0x", std::hex, input.getMaterialData().getHash(), std::dec,
             " tint=(", tint.x, ",", tint.y, ",", tint.z, ",", tint.w, ")"));
         }
         return;
@@ -1279,7 +1279,7 @@ namespace dxvk {
       sCreateCount++;
       if (sCreateCount <= 20 || sCreateCount % 500 == 0) {
         const D3DCOLORVALUE diff = input.getMaterialData().getLegacyMaterial().Diffuse;
-        Logger::info(str::format("[RTX-EffectLight-Log] created#", sCreateCount, " hash=0x", std::hex, input.getMaterialData().getHash(), std::dec,
+        AM3_LOG(str::format("[RTX-EffectLight-Log] created#", sCreateCount, " hash=0x", std::hex, input.getMaterialData().getHash(), std::dec,
           " pos=(", lightPosition.x, ",", lightPosition.y, ",", lightPosition.z, ")",
           " radiance=(", lightRadiance.x, ",", lightRadiance.y, ",", lightRadiance.z, ")",
           " matDiffuse=(", diff.r, ",", diff.g, ",", diff.b, ")",
@@ -1914,14 +1914,14 @@ namespace dxvk {
       static std::unordered_set<XXH64_hash_t> sSeenMatHashes;
       static uint64_t sConvertHits = 0;
       if (sSeenMatHashes.size() < 1024 && sSeenMatHashes.insert(effectLightMatHash).second) {
-        Logger::info(str::format("[RTX-EffectLight-Log] new material hash 0x", std::hex, effectLightMatHash, std::dec,
+        AM3_LOG(str::format("[RTX-EffectLight-Log] new material hash 0x", std::hex, effectLightMatHash, std::dec,
           " colorTex=0x", std::hex, drawCallState.getMaterialData().getColorTexture().getImageHash(), std::dec,
           " instance=", instance != nullptr, " shouldConvert=", effectLightShouldConvert));
       }
       if (effectLightShouldConvert) {
         sConvertHits++;
         if (sConvertHits <= 20 || sConvertHits % 500 == 0) {
-          Logger::info(str::format("[RTX-EffectLight-Log] convert hit=", sConvertHits, " hash=0x", std::hex, effectLightMatHash, std::dec, " instance=", instance != nullptr));
+          AM3_LOG(str::format("[RTX-EffectLight-Log] convert hit=", sConvertHits, " hash=0x", std::hex, effectLightMatHash, std::dec, " instance=", instance != nullptr));
         }
       }
     }
@@ -1935,7 +1935,7 @@ namespace dxvk {
       const uint32_t frame = m_device->getCurrentFrameId();
       if (frame >= sRange.first && frame <= sRange.second) {
         const auto& vk = instance->getVkInstance();
-        Logger::info(str::format("[RTX-LampInst] dev=", frame, " id=", instance->getId(), " blas=", std::hex, uintptr_t(pBlas), " geo=", drawCallState.getHash(RtxOptions::geometryHashGenerationRule()), std::dec,
+        AM3_LOG(str::format("[RTX-LampInst] dev=", frame, " id=", instance->getId(), " blas=", std::hex, uintptr_t(pBlas), " geo=", drawCallState.getHash(RtxOptions::geometryHashGenerationRule()), std::dec,
           " result=", uint32_t(result), " linked=", pBlas->getLinkedInstances().size(), " updated=", pBlas->frameLastUpdated, " mask=", uint32_t(vk.mask), " flags=", uint32_t(vk.flags),
           " hidden=", instance->isHidden(), " unordered=", instance->usesUnorderedApproximations(), " a=", drawCallState.getMaterialData().blendMode.enableBlending,
           " blendType=", uint32_t(instance->surface.alphaState.blendType), " emissive=", instance->surface.alphaState.emissiveBlend, " particle=", instance->surface.alphaState.isParticle,
@@ -1946,7 +1946,7 @@ namespace dxvk {
       static uint32_t sCount = 0, sNull = 0, sUnordered = 0;
       static uint32_t sFrame = 0;
       if (sFrame != m_device->getCurrentFrameId()) {
-        Logger::info(str::format("[RTX-LampScene] devFrame=", sFrame, " instances=", sCount, " null=", sNull, " masked=", sUnordered));
+        AM3_LOG(str::format("[RTX-LampScene] devFrame=", sFrame, " instances=", sCount, " null=", sNull, " masked=", sUnordered));
         sFrame = m_device->getCurrentFrameId();
         sCount = sNull = sUnordered = 0;
       }

@@ -354,6 +354,7 @@ namespace dxvk {
     RTX_OPTION("rtx", float, matteRoughness, 0.0f, "Session 14 (AquaMark3): non-metal materials with at least this roughness constant (ground 0.9, rock 0.85) get no specular reflection. 0 = off.");
     RTX_OPTION("rtx", fast_unordered_set, fireTextures, {}, "Session 14 (AquaMark3): additive fire and explosion sprites whose emission is multiplied by rtx.fireIntensityScale. The game adds dozens of them in gamma space until they saturate to white.");
     RTX_OPTION("rtx", std::string, fireLightShaderNames, "", "Session 14 (AquaMark3): vertex shader name prefixes of the particle batches whose rtx.fireTextures sprites light the scene. Per particle: c16+2i = world position, c17+2i = packed colour (xy) and size (z), c2-c5 = view-projection.");
+    RTX_OPTION("rtx", bool, am3DebugLog, false, "AquaMark3: write the development log lines ([RTX-...] draw, light, Flow, terrain and camera diagnostics). Off: they are not even formatted.");
     RTX_OPTION("rtx", float, fireLightIntensity, 0.0f, "Session 14 (AquaMark3): light radiance per squared world unit of fire sprite. 0 = fire casts no light.");
     RTX_OPTION("rtx", float, fireLightMaxRadiance, 8.0f, "Session 14 (AquaMark3): upper limit (brightest channel) for the light of one explosion.");
     RTX_OPTION("rtx", float, fireLightMinRadiance, 0.05f, "Session 14 (AquaMark3): explosions weaker than this cast no light.");
@@ -1547,3 +1548,6 @@ namespace dxvk {
     }
   };
 }
+// AquaMark3: development log line, only when rtx.am3DebugLog is on (the message is not built otherwise).
+#define AM3_LOG(msg) do { if (::dxvk::RtxOptions::am3DebugLog()) { ::dxvk::Logger::info(msg); } } while (0)
+

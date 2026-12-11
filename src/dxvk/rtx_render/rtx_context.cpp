@@ -553,7 +553,7 @@ namespace dxvk {
       if (sCameraInvalidLogElapsed >= 45.0) {
         sCameraInvalidLogCounter++;
         if (sCameraInvalidLogCounter <= 200) {
-          Logger::info(str::format("[RTX-CameraInvalid-Log] call=", sCameraInvalidLogCounter, " frame=", m_device->getCurrentFrameId(), " raytracingEnabled=", isRaytracingEnabled));
+          AM3_LOG(str::format("[RTX-CameraInvalid-Log] call=", sCameraInvalidLogCounter, " frame=", m_device->getCurrentFrameId(), " raytracingEnabled=", isRaytracingEnabled));
         }
       }
     }
@@ -670,7 +670,7 @@ namespace dxvk {
           rMax = std::max(rMax, b.radius);
           aMax = std::max(aMax, b.alpha);
         }
-        Logger::info(str::format("[RTX-Bubbles] f=", m_cachedReflexFrameId, " count=", bubbles.size(), " dropped=", RtxBubbles::lastDropped(),
+        AM3_LOG(str::format("[RTX-Bubbles] f=", m_cachedReflexFrameId, " count=", bubbles.size(), " dropped=", RtxBubbles::lastDropped(),
                                  " radius=", bubbles.empty() ? 0.f : rMin, "-", rMax, " alphaMax=", aMax,
                                  " first=", bubbles.empty() ? 0.f : bubbles[0].x, ",", bubbles.empty() ? 0.f : bubbles[0].y, ",", bubbles.empty() ? 0.f : bubbles[0].z));
       }
