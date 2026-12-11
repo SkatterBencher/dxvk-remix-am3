@@ -889,6 +889,7 @@ struct PooledBlas : public RcObject {
   // When the merged BLAS content (geometry addresses + primitive counts) is
   // unchanged, the GPU build can be skipped entirely.
   XXH64_hash_t contentHash = kEmptyHash;
+  XXH64_hash_t contentHashWithoutShader = 0; // session 14 diagnostic
 
   explicit PooledBlas();
   ~PooledBlas();

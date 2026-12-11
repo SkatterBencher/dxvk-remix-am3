@@ -22,6 +22,7 @@
 #include <limits>
 #include <mutex>
 #include <vector>
+#include <unordered_set>
 
 #include "rtx_asset_replacer.h"
 #include "rtx_scene_manager.h"

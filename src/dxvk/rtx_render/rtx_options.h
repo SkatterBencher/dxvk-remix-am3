@@ -341,6 +341,8 @@ namespace dxvk {
                     args.flags = RtxOptionFlags::UserSetting);
     RTX_OPTION_ENV("rtx", RaytraceModePreset, raytraceModePreset, RaytraceModePreset::Auto, "DXVK_RAYTRACE_MODE_PRESET_TYPE", "");
     RTX_OPTION_FLAG("rtx", bool, lowMemoryGpu, false, RtxOptionFlags::NoSave | RtxOptionFlags::UserSetting, "Enables low memory mode, where we aggressively detune caches and streaming systems to accomodate the lower memory available.");
+    RTX_OPTION("rtx", uint32_t, spriteLogInterval, 0, "Session 14 (AquaMark3) diagnostic: every N frames, log all draws with at most 64 vertices (texture, shader, blend state, screen position). 0 = off.");
+    RTX_OPTION("rtx", std::string, drawLogFrames, "", "Session 14 (AquaMark3) diagnostic: log every ray traced draw in these frame ranges, e.g. 1303-1313,3074-3082. Empty = off.");
     RTX_OPTION_ARGS("rtx", float, emissiveIntensity, 1.0f, "A general scale factor on all emissive intensity values globally. Generally per-material emissive intensities should be used, but this option may be useful for debugging without needing to author materials.",
                     args.minValue = 0.0f);
     RTX_OPTION_ARGS("rtx", float, fireflyFilteringLuminanceThreshold, 1000.0f, "Maximum luminance threshold for the firefly filtering to clamp to.",

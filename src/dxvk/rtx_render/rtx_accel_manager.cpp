@@ -1298,6 +1298,22 @@ namespace dxvk {
         }
       }
 
+      // Diagnostic: how often the old check (without the vertex shader) would have skipped a build it should not have skipped
+      {
+        XXH64_hash_t oldHash = kEmptyHash;
+        for (const auto& d : contentHashData) {
+          const XXH64_hash_t h[4] = { d.vertexHash, d.indexHash, d.boneHash, d.primitiveCount };
+          oldHash = XXH3_64bits_withSeed(&d.transform, sizeof(d.transform), XXH3_64bits_withSeed(h, sizeof(h), oldHash));
+        }
+        if (buildInfo.mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR && selectedBlas->contentHashWithoutShader == oldHash && selectedBlas->contentHash != newContentHash) {
+          static uint32_t sStale = 0;
+          if (sStale++ < 3000) {
+            Logger::info(str::format("[RTX-StaleBlas] dev=", currentFrame, " geometries=", bucket->geometries.size(), " unordered=", bucket->usesUnorderedApproximations));
+          }
+        }
+        selectedBlas->contentHashWithoutShader = oldHash;
+      }
+
       const bool canSkipBuild = (buildInfo.mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR) &&
                                  (selectedBlas->contentHash == newContentHash) &&
                                  (newContentHash != kEmptyHash);

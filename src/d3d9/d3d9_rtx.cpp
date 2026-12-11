@@ -1,5 +1,6 @@
 #pragma once
 
+#include <fstream>
 #include "d3d9_include.h"
 #include "d3d9_state.h"
 
@@ -16,7 +17,15 @@
 #include "../dxvk/rtx_render/rtx_terrain_baker.h"
 
 #include <cassert>
+#include <algorithm>
+#include <chrono>
+#include <iomanip>
+#include "../dxvk/rtx_render/rtx_flow.h"
 #include <cstring>
+#include <unordered_map>
+#include <sstream>
+#include <unordered_set>
+#include <set>
 
 namespace dxvk {
   static const bool s_isDxvkResolutionEnvVarSet = (env::getEnvVar("DXVK_RESOLUTION_WIDTH") != "") || (env::getEnvVar("DXVK_RESOLUTION_HEIGHT") != "");
@@ -343,6 +352,63 @@ namespace dxvk {
 
     transformData.worldToView = d3d9State().transforms[GetTransformIndex(D3DTS_VIEW)];
     transformData.viewToProjection = d3d9State().transforms[GetTransformIndex(D3DTS_PROJECTION)];
+          // Session 14 diagnostic: every draw of the flyer in the first chapter, with the age of the camera it is placed with
+          if (RtxOptions::spriteLogInterval() > 0) {
+            XXH64_hash_t h[2] = { 0, 0 };
+            for (uint32_t s = 0; s < 2; s++) {
+              D3D9CommonTexture* tex = d3d9State().textures[s] != nullptr ? GetCommonTexture(d3d9State().textures[s]) : nullptr;
+              if (tex != nullptr && tex->GetImage() != nullptr) h[s] = tex->GetImage()->getHash();
+            }
+            for (uint32_t s = 0; s < 2; s++) {
+              const uint32_t top = uint32_t(h[s] >> 32);
+              if (top == 0xC8CF6796u || top == 0x5E17D34Bu || top == 0xCBCC8A1Au || top == 0xF25565F9u || top == 0x0EBA6D50u || top == 0x703FEE89u) {
+                const auto& c = d3d9State().vsConsts.fConsts;
+                const float cx = c[vsCameraConstIdx].w, cy = c[vsCameraConstIdx + 1].w / 1.333333f, cw = c[vsCameraConstIdx + 3].w;
+                const Vector3 world = eye + xaxis * cx + yaxis * cy + zaxis * cw;
+                Logger::info(str::format("[RTX-Flyer] f=", GetReflexFrameId(), " tex=", std::hex, top, std::dec, " ", commonVertexShader->GetName().substr(0, 11),
+                  " age=", GetReflexFrameId() - sWorldCamFrame, " prims=", d3d9State().renderStates[D3DRS_ALPHABLENDENABLE], ":", d3d9State().renderStates[D3DRS_DESTBLEND],
+                  " view=", cx, ",", cy, ",", cw, " world=", world.x, ",", world.y, ",", world.z, " eye=", eye.x, ",", eye.y, ",", eye.z));
+                break;
+              }
+            }
+          }
+          transformData.worldToView = Matrix4(
+            Vector4(xaxis.x, yaxis.x, zaxis.x, 0.0f),
+            Vector4(xaxis.y, yaxis.y, zaxis.y, 0.0f),
+            Vector4(xaxis.z, yaxis.z, zaxis.z, 0.0f),
+            Vector4(
+              -(xaxis.x*eye.x + xaxis.y*eye.y + xaxis.z*eye.z),
+              -(yaxis.x*eye.x + yaxis.y*eye.y + yaxis.z*eye.z),
+              -(zaxis.x*eye.x + zaxis.y*eye.y + zaxis.z*eye.z),
+              1.0f));
+        }
+        static uint64_t sSubCallCounter = 0;
+        sSubCallCounter++;
+        // Session 8: the first 400 calls are all loading-screen/menu draws; also sample every
+        // 5000th call so bench-time camera matrices get logged (for the real FOV/aspect).
+        if ((sSubCallCounter >= 1 && sSubCallCounter <= 400) || (sSubCallCounter % 5000) == 0) {
+          const auto& o2w = transformData.objectToWorld;
+          Logger::info(str::format(
+            "[RTX-Decompose] call=", sSubCallCounter, " hash=", currentVsHash,
+            " WVP_r0=(", fConsts[vsCameraConstIdx + 0].x, ",", fConsts[vsCameraConstIdx + 0].y, ",", fConsts[vsCameraConstIdx + 0].z, ",", fConsts[vsCameraConstIdx + 0].w, ")",
+            " WVP_r1=(", fConsts[vsCameraConstIdx + 1].x, ",", fConsts[vsCameraConstIdx + 1].y, ",", fConsts[vsCameraConstIdx + 1].z, ",", fConsts[vsCameraConstIdx + 1].w, ")",
+            " WVP_r2=(", fConsts[vsCameraConstIdx + 2].x, ",", fConsts[vsCameraConstIdx + 2].y, ",", fConsts[vsCameraConstIdx + 2].z, ",", fConsts[vsCameraConstIdx + 2].w, ")",
+            " WVP_r3=(", fConsts[vsCameraConstIdx + 3].x, ",", fConsts[vsCameraConstIdx + 3].y, ",", fConsts[vsCameraConstIdx + 3].z, ",", fConsts[vsCameraConstIdx + 3].w, ")",
+            " O2W_r0=(", o2w[0].x, ",", o2w[0].y, ",", o2w[0].z, ",", o2w[0].w, ")",
+            " O2W_r1=(", o2w[1].x, ",", o2w[1].y, ",", o2w[1].z, ",", o2w[1].w, ")",
+            " O2W_r2=(", o2w[2].x, ",", o2w[2].y, ",", o2w[2].z, ",", o2w[2].w, ")",
+            " O2W_r3=(", o2w[3].x, ",", o2w[3].y, ",", o2w[3].z, ",", o2w[3].w, ")"));
+        }
+        ONCE(Logger::info(str::format(
+          "[RTX-CameraConst-Debug] substituting camera matrix from hash=", currentVsHash,
+          " idx=", vsCameraConstIdx,
+          " c0=(", fConsts[vsCameraConstIdx + 0].x, ",", fConsts[vsCameraConstIdx + 0].y, ",", fConsts[vsCameraConstIdx + 0].z, ",", fConsts[vsCameraConstIdx + 0].w, ")",
+          " c1=(", fConsts[vsCameraConstIdx + 1].x, ",", fConsts[vsCameraConstIdx + 1].y, ",", fConsts[vsCameraConstIdx + 1].z, ",", fConsts[vsCameraConstIdx + 1].w, ")",
+          " c2=(", fConsts[vsCameraConstIdx + 2].x, ",", fConsts[vsCameraConstIdx + 2].y, ",", fConsts[vsCameraConstIdx + 2].z, ",", fConsts[vsCameraConstIdx + 2].w, ")",
+          " c3=(", fConsts[vsCameraConstIdx + 3].x, ",", fConsts[vsCameraConstIdx + 3].y, ",", fConsts[vsCameraConstIdx + 3].z, ",", fConsts[vsCameraConstIdx + 3].w, ")")));
+      }
+    }
+
     transformData.objectToView = transformData.worldToView * transformData.objectToWorld;
 
     // Some games pass invalid matrices which D3D9 apparently doesnt care about.
@@ -711,6 +777,178 @@ namespace dxvk {
 
     // Hash material data
     m_activeDrawCallState.materialData.updateCachedHash();
+    {
+      static std::unordered_set<XXH64_hash_t> sLoggedMaterials;
+      const XXH64_hash_t matHash = m_activeDrawCallState.materialData.getHash();
+      // Session 9: log once per (material, vertex shader, pixel shader), not once per material: a
+      // material hash (= albedo texture) first seen on the water hid every later draw that also
+      // ended up with the caustic texture as albedo.
+      const void* shaderPtrs[2] = { d3d9State().vertexShader.ptr(), d3d9State().pixelShader.ptr() };
+      const XXH64_hash_t logKey = XXH64(shaderPtrs, sizeof(shaderPtrs), matHash);
+      if (sLoggedMaterials.size() < 4096 && sLoggedMaterials.insert(logKey).second) {
+        std::string vsName = "none", psName = "none";
+        if (d3d9State().vertexShader.ptr() != nullptr) vsName = d3d9State().vertexShader->GetCommonShader()->GetName();
+        if (d3d9State().pixelShader.ptr() != nullptr) psName = d3d9State().pixelShader->GetCommonShader()->GetName();
+        std::string bound;
+        for (uint32_t s = 0; s < 4; s++) {
+          XXH64_hash_t h = 0;
+          if (d3d9State().textures[s] != nullptr) {
+            D3D9CommonTexture* t = GetCommonTexture(d3d9State().textures[s]);
+            if (t != nullptr && t->GetImage() != nullptr) h = t->GetImage()->getHash();
+          }
+          bound += str::format(" s", s, "=0x", std::hex, h, std::dec);
+        }
+        Logger::info(str::format("[RTX-MatTex] material=0x", std::hex, matHash,
+          " tex0=0x", m_activeDrawCallState.materialData.colorTextures[0].getImageHash(),
+          " tex1=0x", m_activeDrawCallState.materialData.colorTextures[1].getImageHash(), std::dec,
+          bound, " vs=", vsName, " ps=", psName,
+          " blend=", d3d9State().renderStates[D3DRS_ALPHABLENDENABLE], " src=", d3d9State().renderStates[D3DRS_SRCBLEND], " dst=", d3d9State().renderStates[D3DRS_DESTBLEND],
+          " verts=", geoData.vertexCount, " idx=", geoData.indexCount));
+        // Session 8: texture-stage combiner setup, to see which stage really provides the base
+        // colour (COLOROP/ARG1/ARG2 and ALPHAOP/ARG1/ARG2 per stage, raw D3D enum values).
+        std::string tss;
+        for (uint32_t s = 0; s < 4; s++) {
+          const auto& ts = d3d9State().textureStages[s];
+          tss += str::format(" t", s, "=c", ts[DXVK_TSS_COLOROP], ":", ts[DXVK_TSS_COLORARG1], ",", ts[DXVK_TSS_COLORARG2],
+                             "/a", ts[DXVK_TSS_ALPHAOP], ":", ts[DXVK_TSS_ALPHAARG1], ",", ts[DXVK_TSS_ALPHAARG2],
+                             "/i", ts[DXVK_TSS_TEXCOORDINDEX]);
+        }
+        Logger::info(str::format("[RTX-MatTSS] material=0x", std::hex, matHash, std::dec, tss,
+                                 " tfactor=0x", std::hex, d3d9State().renderStates[D3DRS_TEXTUREFACTOR], std::dec,
+                                 " atest=", d3d9State().renderStates[D3DRS_ALPHATESTENABLE],
+                                 " afunc=", d3d9State().renderStates[D3DRS_ALPHAFUNC],
+                                 " aref=", d3d9State().renderStates[D3DRS_ALPHAREF],
+                                 " zwrite=", d3d9State().renderStates[D3DRS_ZWRITEENABLE]));
+      }
+    }
+    {
+      static const std::vector<std::pair<uint64_t, uint64_t>> sRanges = []() {
+        std::vector<std::pair<uint64_t, uint64_t>> r;
+        std::stringstream ss(RtxOptions::drawLogFrames());
+        std::string token;
+        while (std::getline(ss, token, ',')) {
+          const size_t dash = token.find('-');
+          if (dash != std::string::npos) {
+            r.emplace_back(std::strtoull(token.c_str(), nullptr, 10), std::strtoull(token.c_str() + dash + 1, nullptr, 10));
+          }
+        }
+        return r;
+      }();
+      const uint64_t frame = GetReflexFrameId();
+      for (const auto& range : sRanges) {
+        if (frame < range.first || frame > range.second) {
+          continue;
+        }
+        const auto& rs = d3d9State().renderStates;
+        const auto& fc = d3d9State().vsConsts.fConsts;
+        const bool vs = m_parent->UseProgrammableVS() && d3d9State().vertexShader.ptr() != nullptr;
+        std::string tex;
+        for (uint32_t s = 0; s < 3; s++) {
+          D3D9CommonTexture* t = d3d9State().textures[s] != nullptr ? GetCommonTexture(d3d9State().textures[s]) : nullptr;
+          tex += str::format(s ? "," : "", std::hex, t != nullptr && t->GetImage() != nullptr ? uint32_t(t->GetImage()->getHash() >> 32) : 0u, std::dec);
+        }
+        Logger::info(str::format("[RTX-Draw] f=", frame, " vs=", vs ? d3d9State().vertexShader->GetCommonShader()->GetName().substr(0, 11) : "none",
+          " ps=", d3d9State().pixelShader.ptr() != nullptr ? d3d9State().pixelShader->GetCommonShader()->GetName().substr(0, 11) : "none",
+          " tex=", tex, " v=", geoData.vertexCount, " i=", geoData.indexCount,
+          " b=", rs[D3DRS_ALPHABLENDENABLE], ":", rs[D3DRS_SRCBLEND], ":", rs[D3DRS_DESTBLEND], " z=", rs[D3DRS_ZENABLE], ":", rs[D3DRS_ZFUNC], ":", rs[D3DRS_ZWRITEENABLE],
+          " at=", rs[D3DRS_ALPHATESTENABLE], ":", rs[D3DRS_ALPHAFUNC], ":", rs[D3DRS_ALPHAREF], " cull=", rs[D3DRS_CULLMODE], " st=", rs[D3DRS_STENCILENABLE],
+          " c2=", fc[2].w, ",", fc[3].w, ",", fc[4].w, ",", fc[5].w, ",", fc[6].w, " c7=", fc[7].x, ",", fc[7].y, ",", fc[7].z, ",", fc[7].w));
+        // Full input of the tall light shaft quads, and the size of every other object (to find what casts a shadow)
+        if (vs) {
+          const VertexContext& vc0 = vertexContext[0];
+          if (vc0.mappedSlice.handle != VK_NULL_HANDLE && vc0.mappedSlice.mapPtr != nullptr && vc0.stride >= 12) {
+            const uint8_t* base0 = reinterpret_cast<const uint8_t*>(vc0.mappedSlice.mapPtr) + vc0.offset + int64_t(vc0.stride) * vertexIndexOffset;
+            float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+            for (uint32_t i = 0; i < geoData.vertexCount; i++) {
+              const float* p = reinterpret_cast<const float*>(base0 + size_t(vc0.stride) * i);
+              for (uint32_t a = 0; a < 3; a++) { lo[a] = std::min(lo[a], p[a]); hi[a] = std::max(hi[a], p[a]); }
+            }
+            std::string m;
+            for (uint32_t r = 3; r < 7; r++) m += str::format(" [", fc[r].x, ",", fc[r].y, ",", fc[r].z, ",", fc[r].w, "]");
+            Logger::info(str::format("[RTX-Box] f=", frame, " ", d3d9State().vertexShader->GetCommonShader()->GetName().substr(0, 11), " tex=", tex, " v=", geoData.vertexCount,
+              " lo=", lo[0], ",", lo[1], ",", lo[2], " hi=", hi[0], ",", hi[1], ",", hi[2], " wvp", m));
+            if (geoData.vertexCount == 4 && d3d9State().vertexShader->GetCommonShader()->GetName().compare(0, 11, "VS_e8214a9e") == 0) {
+              std::string c, v;
+              for (uint32_t r = 50; r < 56; r++) c += str::format(" c", r, "=", fc[r].x, ",", fc[r].y, ",", fc[r].z, ",", fc[r].w);
+              for (uint32_t i = 0; i < 4; i++) {
+                const float* p = reinterpret_cast<const float*>(base0 + size_t(vc0.stride) * i);
+                const uint32_t* u = reinterpret_cast<const uint32_t*>(p);
+                v += " (";
+                for (uint32_t a = 0; a < vc0.stride / 4 && a < 12; a++) v += a == 6 ? str::format(std::hex, u[a], std::dec, ",") : str::format(p[a], ",");
+                v += ")";
+              }
+              Logger::info(str::format("[RTX-Shaft] f=", frame, " stride=", vc0.stride, c, " verts", v));
+            }
+          }
+        }
+        if (geoData.vertexCount <= 4 && vs) {
+          std::string rows, verts;
+          for (uint32_t r = 2; r < 6; r++) {
+            rows += str::format(" [", fc[r].x, ",", fc[r].y, ",", fc[r].z, ",", fc[r].w, "]");
+          }
+          const VertexContext& vc = vertexContext[0];
+          if (vc.mappedSlice.handle != VK_NULL_HANDLE && vc.mappedSlice.mapPtr != nullptr && vc.stride >= 12) {
+            const uint8_t* base = reinterpret_cast<const uint8_t*>(vc.mappedSlice.mapPtr) + vc.offset + int64_t(vc.stride) * vertexIndexOffset;
+            for (uint32_t i = 0; i < geoData.vertexCount; i++) {
+              const float* p = reinterpret_cast<const float*>(base + vc.stride * i);
+              verts += str::format(" (", p[0], ",", p[1], ",", p[2], ")");
+            }
+            verts += str::format(" bytes=", std::hex, XXH3_64bits(base, vc.stride * geoData.vertexCount), std::dec);
+          }
+          Logger::info(str::format("[RTX-Quad] f=", frame, " mat=", std::hex, uint32_t(m_activeDrawCallState.materialData.getHash() >> 32), std::dec,
+            " base=", drawContext.BaseVertexIndex, " min=", minIndex, " start=", drawContext.StartIndex, " stride=", vc.stride, " off=", vc.offset, " len=", vc.mappedSlice.length,
+            " rows", rows, " verts", verts));
+        }
+        break;
+      }
+    }
+    if (RtxOptions::spriteLogInterval() > 0 && (m_activeDrawCallState.materialData.getHash() >> 32) == 0x1F79B5DAull && m_parent->UseProgrammableVS()) {
+      const auto& fc = d3d9State().vsConsts.fConsts;
+      if (fc[5].w > 0.f && fc[5].w < 70.f) {
+        Logger::info(str::format("[RTX-Lamp] f=", GetReflexFrameId(), " x=", 960.f + 960.f * fc[2].w / fc[5].w, " y=", 540.f - 540.f * fc[3].w / fc[5].w, " w=", fc[5].w,
+          " a=", fc[7].w, " size=", length(Vector3(fc[2].x, fc[2].y, fc[2].z)), " z=", d3d9State().renderStates[D3DRS_ZENABLE], " q=", m_activeOcclusionQueries));
+      }
+    }
+    if (RtxOptions::spriteLogInterval() > 0 && geoData.vertexCount <= 64 && m_parent->UseProgrammableVS() && (GetReflexFrameId() % RtxOptions::spriteLogInterval()) == 0) {
+      const auto& fc = d3d9State().vsConsts.fConsts;
+      const auto& rs = d3d9State().renderStates;
+      const std::string vs = d3d9State().vertexShader->GetCommonShader()->GetName().substr(0, 11);
+      const bool batch = vs == "VS_bd19d3ae" || vs == "VS_4d971dab";
+      const uint32_t m = (batch || vs == "VS_2adaf102") ? 2 : 3;
+      const Vector4 p = batch ? Vector4(fc[16].x, fc[16].y, fc[16].z, 1.f) : Vector4(0.f, 0.f, 0.f, 1.f);
+      const float w = dot(fc[m + 3], p);
+      Logger::info(str::format("[RTX-Sprite] f=", GetReflexFrameId(), " tex=0x", std::hex, m_activeDrawCallState.materialData.getHash(), std::dec, " ", vs,
+        " ps=", d3d9State().pixelShader.ptr() != nullptr ? d3d9State().pixelShader->GetCommonShader()->GetName().substr(0, 11) : std::string("none"),
+        " b=", rs[D3DRS_ALPHABLENDENABLE], ":", rs[D3DRS_SRCBLEND], "/", rs[D3DRS_DESTBLEND], "/", rs[D3DRS_BLENDOP], " at=", rs[D3DRS_ALPHATESTENABLE],
+        " v=", geoData.vertexCount, " i=", geoData.indexCount, " x=", w > 0.f ? 960.f + 960.f * dot(fc[m], p) / w : -1.f, " y=", w > 0.f ? 540.f - 540.f * dot(fc[m + 1], p) / w : -1.f, " w=", w,
+        " c17=", fc[17].x, ",", fc[17].y, ",", fc[17].z,
+        " t0=", d3d9State().textureStages[0][DXVK_TSS_COLOROP], "/", d3d9State().textureStages[0][DXVK_TSS_ALPHAOP],
+        " t1=", d3d9State().textureStages[1][DXVK_TSS_COLOROP], "/", d3d9State().textureStages[1][DXVK_TSS_ALPHAOP]));
+    }
+    m_activeDrawCallState.hasEffectLightClipPos = false;
+    {
+      const int32_t wvpIdx = effectLightWvpConstantIndex();
+      if (wvpIdx >= 0 && m_parent->UseProgrammableVS() && RtxOptions::shouldConvertToLight(m_activeDrawCallState.materialData.getHash())) {
+        const auto& fc = d3d9State().vsConsts.fConsts;
+        constexpr int32_t kFConstCount = sizeof(fc) / sizeof(fc[0]);
+        if (wvpIdx + 3 < kFConstCount) {
+          m_activeDrawCallState.effectLightClipPos = Vector4(fc[wvpIdx].w, fc[wvpIdx + 1].w, fc[wvpIdx + 2].w, fc[wvpIdx + 3].w);
+          m_activeDrawCallState.hasEffectLightClipPos = true;
+        }
+      }
+    }
+    m_activeDrawCallState.hasEffectLightTint = false;
+    {
+      const int32_t colorIdx = effectLightColorConstantIndex();
+      if (colorIdx >= 0 && m_parent->UseProgrammableVS() && RtxOptions::shouldConvertToLight(m_activeDrawCallState.materialData.getHash())) {
+        const auto& fc = d3d9State().vsConsts.fConsts;
+        constexpr int32_t kFConstCount = sizeof(fc) / sizeof(fc[0]);
+        if (colorIdx < kFConstCount) {
+          m_activeDrawCallState.effectLightTint = Vector4(fc[colorIdx].x, fc[colorIdx].y, fc[colorIdx].z, fc[colorIdx].w);
+          m_activeDrawCallState.hasEffectLightTint = true;
+        }
+      }
+    }
 
     // For shader based drawcalls we also want to capture the vertex shader output
     const bool needVertexCapture = m_parent->UseProgrammableVS() && useVertexCapture();
