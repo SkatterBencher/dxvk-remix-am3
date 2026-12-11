@@ -100,6 +100,26 @@ struct VolumeArgs {
   uint16_t enableTranslucentShadows;
   uint16_t pad0;
   uint pad1;
+
+  // Session 14 (AquaMark3): low mist over the seabed (rtx.volumetrics.mist*)
+  vec3 mistColor;
+  float mistDensity;
+  float mistHeight;
+  float mistFalloff;
+  float mistWaterAbsorption;
+  float mistNearFade;
+
+  // Session 14 (AquaMark3): sun beams in the water (rtx.volumetrics.beam*)
+  vec3 beamColor;
+  float beamIntensity;
+  vec3 beamDirection;
+  float beamScale;
+
+  // Session 14 (AquaMark3): distance at which the mist sees the sky and the backdrop (far-plane draws such as the mountain range)
+  float mistSkyDistance;
+  float skyFogAmount;
+  float pad_mistSky1;
+  float pad_mistSky2;
 };
 
 #ifdef __cplusplus

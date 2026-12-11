@@ -539,6 +539,20 @@ namespace dxvk {
       multiScatteringEstimate = fogState.color * fogRemapColorMultiscatteringScale();
     }
 
+    // Session 11: constant ambient in-scattering when no D3D fog is being remapped.
+    if (multiScatteringEstimate.x <= 0.f && multiScatteringEstimate.y <= 0.f && multiScatteringEstimate.z <= 0.f) {
+      Vector3 ambient = ambientInscatterColor();
+      const Vector3 haze = hazeInscatterColor();
+      if (haze.x > 0.f || haze.y > 0.f || haze.z > 0.f) {
+        const float z = cameraManager.getMainCamera().getPosition(false).z;
+        const float t = std::clamp((hazeTop() - z) / std::max(hazeTop() - hazeBottom(), 1e-3f), 0.f, 1.f);
+        ambient = ambient + (haze - ambient) * t;
+      }
+      if (ambient.x > 0.f || ambient.y > 0.f || ambient.z > 0.f) {
+        multiScatteringEstimate = ambient * fogRemapColorMultiscatteringScale();
+      }
+    }
+
     // Calculate scattering and attenuation coefficients for the volume
 
     Vector3 const volumetricAttenuationCoefficient{
@@ -590,6 +604,39 @@ namespace dxvk {
     volumeArgs.minFilteredRadianceU = 0.5f / static_cast<float>(m_froxelVolumeExtent.width);
     volumeArgs.maxFilteredRadianceU = 1.f - volumeArgs.minFilteredRadianceU;
     volumeArgs.multiScatteringEstimate = multiScatteringEstimate;
+    volumeArgs.mistColor = mistColor();
+    volumeArgs.mistDensity = std::max(mistDensity(), 0.f);
+    volumeArgs.mistHeight = mistHeight();
+    volumeArgs.mistNearFade = std::max(mistNearFade(), 0.f);
+    volumeArgs.mistSkyDistance = std::max(mistSkyDistance(), 1.f);
+    volumeArgs.skyFogAmount = std::clamp(skyFogAmount(), 0.f, 1.f);
+    volumeArgs.pad_mistSky1 = 0.f;
+    volumeArgs.pad_mistSky2 = 0.f;
+    volumeArgs.mistWaterAbsorption = std::max(mistWaterAbsorption(), 0.f);
+    volumeArgs.mistFalloff = std::max(mistFalloff(), 0.1f);
+    volumeArgs.beamColor = beamColor();
+    volumeArgs.beamIntensity = std::max(beamIntensity(), 0.f);
+    volumeArgs.beamDirection = safeNormalize(beamDirection(), Vector3(0.f, 0.f, 1.f));
+    volumeArgs.beamScale = std::max(beamScale(), 1.f);
+    // Session 14 (AquaMark3): NVIDIA Flow 2 smoke
+    volumeArgs.smokeEnabled = (RtxFlow::enable() && RtxFlow::get().smokeBytes() > 0) ? 1u : 0u;
+    volumeArgs.smokeColor = RtxFlow::smokeColor();
+    volumeArgs.smokeDensity = std::max(RtxFlow::smokeDensity(), 0.f);
+    volumeArgs.smokeShade = std::clamp(RtxFlow::smokeShade(), 0.f, 1.f);
+    volumeArgs.smokeShadow = std::max(RtxFlow::smokeShadow(), 0.f);
+    volumeArgs.smokeStepSize = std::max(RtxFlow::smokeStepSize(), 0.25f);
+    volumeArgs.smokeThreshold = std::clamp(RtxFlow::smokeThreshold(), 0.f, 0.95f);
+    volumeArgs.smokeDetail = std::clamp(RtxFlow::smokeDetail(), 0.f, 1.f);
+    volumeArgs.smokeDetailScale = std::max(RtxFlow::smokeDetailScale(), 0.5f);
+    volumeArgs.pad_smoke0 = 0.f;
+    volumeArgs.fireIntensity = RtxFlow::fireEnable() ? std::max(RtxFlow::fireIntensity(), 0.f) : 0.f;
+    volumeArgs.fireStart = RtxFlow::fireStart();
+    volumeArgs.fireFull = RtxFlow::fireFull();
+    volumeArgs.fireSmokeGlow = std::max(RtxFlow::fireSmokeGlow(), 0.f);
+    volumeArgs.smokeForward = std::clamp(RtxFlow::smokeForward(), 0.f, 1.f);
+    volumeArgs.smokeAmbientOcclusion = std::max(RtxFlow::smokeAmbientOcclusion(), 0.f);
+    volumeArgs.flowTemperatureOffset = uint32_t(RtxFlow::get().temperatureOffset());
+    volumeArgs.flowTemperatureEnabled = RtxFlow::get().temperatureBytes() > 0 ? 1u : 0u;
     volumeArgs.enableReferenceMode = enableReferenceMode();
     volumeArgs.volumetricFogAnisotropy = anisotropy();
 

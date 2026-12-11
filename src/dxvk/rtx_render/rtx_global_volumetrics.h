@@ -199,6 +199,22 @@ namespace dxvk {
                "A flag to enable or disable fixed function fog remapping. Only takes effect when volumetrics are enabled.\n"
                "Typically many old games used fixed function fog for various effects and while sometimes this fog can be replaced with proper volumetrics globally, other times require some amount of dynamic behavior controlled by the game.\n"
                "When enabled this option allows for remapping of fixed function fog parameters from the game to volumetric parameters to accomodate this dynamic need.");
+    RTX_OPTION("rtx.volumetrics", Vector3, ambientInscatterColor, Vector3(0.f, 0.f, 0.f), "Session 11 (AquaMark3): constant ambient in-scattering colour for the volumetric fog (sRGB-ish like a D3D fog colour, scaled by rtx.volumetrics.fogRemapColorMultiscatteringScale), used when no D3D fixed-function fog is being remapped. For games that do their fog in pixel shaders (AquaMark3 blends toward a fog texture), so the fog glows its own colour instead of only scattering the scene's lights, and the background is not black. All zero disables.");
+    RTX_OPTION("rtx.volumetrics", float, beamIntensity, 0.f, "Session 14 (AquaMark3): strength of the sun beams in the water. 0 = off.");
+    RTX_OPTION("rtx.volumetrics", Vector3, beamColor, Vector3(0.90f, 1.f, 0.70f), "Session 14: colour of the sun beams.");
+    RTX_OPTION("rtx.volumetrics", Vector3, beamDirection, Vector3(0.f, 0.f, 1.f), "Session 14: direction from the ground towards the light of the sun beams (z is up).");
+    RTX_OPTION("rtx.volumetrics", float, beamScale, 62.f, "Session 14: average distance between two sun beams in world units.");
+    RTX_OPTION("rtx.volumetrics", Vector3, mistColor, Vector3(0.f, 0.f, 0.f), "Session 14 (AquaMark3): radiance of the low mist over the seabed where it is fully opaque.");
+    RTX_OPTION("rtx.volumetrics", float, mistDensity, 0.f, "Session 14: extinction of the mist per world unit below mistHeight. The fog table of the game (map/aquamark/fog) gives 0.0095 on top of the clear water. 0 = off.");
+    RTX_OPTION("rtx.volumetrics", float, mistWaterAbsorption, 0.0035f, "Session 14: how fast the clear water above the mist swallows its light, per world unit of line of sight above mistHeight. The fog table gives 0.003-0.004: bright inside the mist, a dim veil from above.");
+    RTX_OPTION("rtx.volumetrics", float, skyFogAmount, 1.f, "Session 14: fraction of Remix's volumetric fog applied to sky and backdrop pixels (primary misses). Below 1 the backdrop (mountain range) shows through.");
+    RTX_OPTION("rtx.volumetrics", float, mistSkyDistance, 10000.f, "Session 14: distance (world units) at which the mist sees the sky and the backdrop (far-plane draws such as the mountain range in 3D Volumetric Fog). Shorter = the mountains stay visible as fogged silhouettes.");
+    RTX_OPTION("rtx.volumetrics", float, mistNearFade, 80.f, "Session 14: distance from the camera (world units) at which the mist has half its density, so the foreground stays clear. 0 = same density everywhere.");
+    RTX_OPTION("rtx.volumetrics", float, mistHeight, 108.f, "Session 14: height (world z) at which the mist has half its density.");
+    RTX_OPTION("rtx.volumetrics", float, mistFalloff, 7.5f, "Session 14: how gradually the mist ends at mistHeight, in world units (logistic profile).");
+    RTX_OPTION("rtx.volumetrics", Vector3, hazeInscatterColor, Vector3(0.f, 0.f, 0.f), "Session 14 (AquaMark3): in-scattering colour when the camera is inside the low haze layer near the seabed (the fog texture of the game is indexed by height and distance). Replaces ambientInscatterColor at hazeBottom, fades out at hazeTop. Black = off.");
+    RTX_OPTION("rtx.volumetrics", float, hazeTop, 135.f, "Session 14: camera height (world z) above which the haze layer has no effect.");
+    RTX_OPTION("rtx.volumetrics", float, hazeBottom, 100.f, "Session 14: camera height (world z) at which the haze layer has full effect.");
     RTX_OPTION("rtx.volumetrics", bool, enableFogColorRemap, false,
                "A flag to enable or disable remapping fixed function fox's color. Only takes effect when fog remapping in general is enabled.\n"
                "Enables or disables remapping functionality relating to the color parameter of fixed function fog with the exception of the multiscattering scale (as this scale can be set to 0 to disable it).\n"

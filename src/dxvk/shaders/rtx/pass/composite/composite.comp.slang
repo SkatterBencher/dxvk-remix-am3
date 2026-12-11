@@ -410,6 +410,96 @@ vec3 integrateVolumetricTransmittance(
   return accumulatedTransmittance;
 }
 
+// Session 14 (AquaMark3): low mist over the seabed. The game blends a fog table by camera height, object height and distance over
+// everything; it is the line-of-sight integral of a density that only depends on height (logistic profile, fits the table).
+// Only the part of the ray inside the mist layer is integrated; the clear water in front of it swallows its light.
+void applyMist(vec3 origin, vec3 direction, float distance, inout vec3 inscatter, inout vec3 attenuation)
+{
+  if (cb.volumeArgs.mistDensity <= 0.0f)
+  {
+    return;
+  }
+  const float k = cb.volumeArgs.mistFalloff;
+  const float top = cb.volumeArgs.mistHeight + 5.0f * k; // density below 1% above this
+  // Part [t0, t1] of the ray below the top of the layer
+  float t0 = 0.0f;
+  float t1 = distance;
+  const float above = origin.z - top;
+  if (above > 0.0f)
+  {
+    if (direction.z >= -1.0e-5f)
+    {
+      return;
+    }
+    t0 = above / -direction.z;
+  }
+  else if (direction.z > 1.0e-5f)
+  {
+    t1 = min(t1, above / -direction.z);
+  }
+  if (t0 >= t1)
+  {
+    return;
+  }
+  const uint steps = 16;
+  float transmittance = 1.0f;                                              // mist only
+  float water = exp(-cb.volumeArgs.mistWaterAbsorption * t0);              // light lost in clear water up to this point
+  float light = 0.0f;
+  float previous = t0;
+  for (uint i = 0; i < steps; i++)
+  {
+    const float f = float(i + 1) / float(steps);
+    const float current = t0 + (t1 - t0) * f * f;                          // finer steps near the start
+    const float middle = 0.5f * (previous + current);
+    const float stepLength = current - previous;
+    const float profile = 1.0f / (1.0f + exp((origin.z + direction.z * middle - cb.volumeArgs.mistHeight) / k));
+    // The game leaves the foreground clear
+    const float density = cb.volumeArgs.mistDensity * profile * middle / (middle + cb.volumeArgs.mistNearFade + 1.0e-3f);
+    const float stepTransmittance = exp(-density * stepLength);
+    water *= exp(-cb.volumeArgs.mistWaterAbsorption * (1.0f - profile) * stepLength);
+    light += transmittance * (1.0f - stepTransmittance) * water;
+    transmittance *= stepTransmittance;
+    previous = current;
+  }
+  // The game blends its fog in display (gamma) space, so thin mist is far darker than a linear blend: 0.02 -> 0.007, 0.3 -> 0.17.
+  // The second term keeps long paths along the layer (horizon) from turning into a bright band.
+  light = light * light / (light + 0.06f);
+  light = light / (1.0f + light / 0.6f);
+  inscatter = inscatter * lerp(1.0f, transmittance, 0.5f) + cb.volumeArgs.mistColor * light;
+  attenuation *= transmittance;
+}
+
+// Session 14 (AquaMark3): sun beams in the water. The game fakes them with tall flat quads. Here the light is constant along the beam direction and
+// varies across it: one soft beam per cell (random place, width and brightness, slow shimmer), in loose groups, integrated along the view ray.
+// Previewed offline on recorded frames before it was written.
+uint beamHash(uint v)
+{
+  v = v * 747796405u + 2891336453u;
+  const uint w = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+
+float beamLayer(vec2 uv, float time)
+{
+  const vec2 cell = floor(uv);
+  float sum = 0.0f;
+  for (int oy = -1; oy <= 1; ++oy)
+  {
+    for (int ox = -1; ox <= 1; ++ox)
+    {
+      const uint h = beamHash(uint(int(cell.x) + ox) ^ beamHash(uint(int(cell.y) + oy)));
+      const uint g = beamHash(h);
+      const vec4 r = vec4(float(h & 0xFFFFu), float(h >> 16u), float(g & 0xFFFFu), float(g >> 16u)) / 65536.0f;
+      const vec2 center = cell + vec2(float(ox), float(oy)) + 0.5f + 0.38f * sin(6.2831853f * r.xy + time * vec2(0.21f, 0.17f));
+      const float radius = 0.07f + 0.16f * r.z * r.z;
+      const float brightness = pow(saturate((r.w - 0.4f) / 0.6f), 1.3f) * (0.65f + 0.35f * sin(time * (0.5f + r.z) + 6.2831853f * r.x));
+      const vec2 d = center - uv;
+      sum += brightness * exp(-dot(d, d) / (radius * radius));
+    }
+  }
+  return sum;
+}
+
 void applyVolumetricLighting(
   uint2 pixelCoordinate,
   inout RNG randomState,
@@ -472,6 +562,25 @@ void applyVolumetricLighting(
       viewDistance,
       primaryRayDirections.worldDirection);
   }
+
+  // Session 14 (AquaMark3): sky and backdrop only get part of the volumetric fog, so the mountain range stays visible
+  if (primaryMiss)
+  {
+    volumetricPreintegratedRadiance *= cb.volumeArgs.skyFogAmount;
+    volumeAttenuation = lerp(vec3(1.0f), volumeAttenuation, cb.volumeArgs.skyFogAmount);
+  }
+
+  applySmoke(randomState, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection, primaryMiss ? 10000.0f : viewDistance,
+             volumetricPreintegratedRadiance, volumeAttenuation);
+
+  applyMist(cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection, primaryMiss ? cb.volumeArgs.mistSkyDistance : viewDistance,
+            volumetricPreintegratedRadiance, volumeAttenuation);
+
+  applyBeams(randomState, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection, primaryMiss ? 10000.0f : viewDistance,
+             volumetricPreintegratedRadiance);
+
+  applyBubbles(cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection, primaryMiss ? 10000.0f : viewDistance,
+               volumetricPreintegratedRadiance, volumeAttenuation);
 
   // Stochastic alpha blend
 
@@ -545,6 +654,7 @@ void applyVolumetricLighting(
           randomState, VolumeFilteredRadianceAge, VolumeFilteredRadianceY, VolumeFilteredRadianceCoCg,
           cb.volumeArgs, cb.timeSinceStartMS, pixelCoordinate, volumeUV, false, cameraGetWorldPosition(cb.camera), surface.hitT, primaryRayDirections.worldDirection,
           alphaVolumetricPreintegratedRadiance, alphaVolumetricAttenuation);
+        applyMist(cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection, surface.hitT, alphaVolumetricPreintegratedRadiance, alphaVolumetricAttenuation);
 
         alphaBlendOutput *= alphaVolumetricAttenuation * (1 - backgroundAlpha);
         alphaBlendOutput += alphaVolumetricPreintegratedRadiance * (1 - backgroundAlpha);
