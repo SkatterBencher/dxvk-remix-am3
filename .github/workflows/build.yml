@@ -108,7 +108,8 @@ jobs:
   notify-slack-on-failure:
     runs-on: ubuntu-latest
     needs: build-windows
-    if: ${{ failure() }}
+    # Only on NVIDIA's repository: forks don't have the webhook secret.
+    if: ${{ failure() && github.repository == 'NVIDIAGameWorks/dxvk-remix' }}
 
     steps:
     - name: Notify Slack

@@ -519,7 +519,7 @@ delayimp_dep = declare_dependency(
 dxvk_deps += delayimp_dep
 
 # Session 14 (AquaMark3): NVIDIA Flow 2 headers (the DLLs are loaded at run time)
-nvflow_include_path = include_directories('../../external/nvflow/include/nvflow', '../../external/nvflow/include/nvflowext')
+nvflow_include_path = include_directories('../../include/nvflow/nvflow', '../../include/nvflow/nvflowext')
 
 dxvk_lib = static_library('dxvk', dxvk_src, dxvk_version, [generated_dxvk_shaders, rtx_shaders, dxvk_generated_embedded_files],
   link_with           : [ util_lib, spirv_lib, usd_plugins ], 
