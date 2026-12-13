@@ -549,6 +549,10 @@ IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARA
 
     ImGuiIO& io = ImGui::GetIO();
     ImGui_ImplWin32_Data* bd = ImGui_ImplWin32_GetBackendData();
+    // Remix: the GUI input overlay thread can deliver input while a context exists but the Win32 backend is not
+    // (yet / any more) initialized, e.g. while the game re-creates its device. Ignore the input then.
+    if (bd == NULL)
+        return 0;
 
     switch (msg)
     {

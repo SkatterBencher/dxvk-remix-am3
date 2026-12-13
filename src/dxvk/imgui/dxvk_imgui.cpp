@@ -631,6 +631,11 @@ namespace dxvk {
   }
 
   ImGUI::~ImGUI() {
+    // Stop the GUI input overlay thread first: it feeds mouse/keyboard input to ImGui_ImplWin32_WndProcHandler and,
+    // as a member, would otherwise only be released after the Win32 backend and the ImGui context below are gone.
+    // A mouse move in that window wrote to freed backend data (bridge crash when the game re-creates its device).
+    m_overlayWin = nullptr;
+
     g_imguiTextureMap.clear();
 
     ImGui::SetCurrentContext(m_context);
